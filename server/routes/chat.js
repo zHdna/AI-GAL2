@@ -23,7 +23,7 @@ const { StringDecoder } = require('string_decoder');
 const fs = require('fs');
 const path = require('path');
 const { decrypt: decryptApiKey } = require('../crypto');
-const { SETTINGS_ID, APP_KEYS, EVENT_LOG_FILE, ROSTER_FILE, MEMORY_KEYS, DEFAULT_INJECT_INTERVAL, DEFAULT_DROP_THRESHOLD,
+const { SETTINGS_ID, APP_KEYS, EVENT_LOG_FILE, ROSTER_FILE, CARD_FILE, WORLDBOOK_FILE, WORLDBOOK_DIR, MEMORY_KEYS, DEFAULT_INJECT_INTERVAL, DEFAULT_DROP_THRESHOLD,
   DEFAULT_GEN_MODE, isProseGenMode, isAnimaHybridGenMode, isPureNaturalGenMode } = require('../constants');
 const { applyWorldStateFromText, applyJsonPatch, extractCheckpoint } = require('../utils/jsonpatch');
 const { isPathWithin } = require('../utils/pathGuard');
@@ -1595,6 +1595,126 @@ module.exports = (db) => {
    * 主 AI 输出已由调用方完成 Roll 重试 / 世界状态处理，并提前写入 user 消息。
    * sseRes 仅用于记忆里程碑通知；非流式传 null。
    */
+  /**
+   * 剥掉角色卡里「旧版一次性输出」时代的格式说明（方案 B，2026-12-03）。
+   *
+   * 实测背景：旧卡常在 description 里写「每轮对话根据当前剧情提供 1-4 个行动选项 /
+   * 格式用 **-- 1.选项 -**」。写文件模式下行动选项由 finish_turn 工具给出，
+   * 正文明确禁止写选项 —— 这段旧指令会与运行契约直接冲突，模型收到两套矛盾要求。
+   * 这里在**写文件时**剥掉成段的旧格式说明，不改动数据库里的原始卡（不破坏用户数据）。
+   *
+   * @param {string} text
+   * @returns {string}
+   */
+  function stripLegacyActionFormat(text) {
+    let t = String(text || '');
+    if (!t) return t;
+    // ① 整行只讲「提供 N 个行动选项」的要求
+    t = t.replace(/^.*(提供|给出|输出)\s*1?\s*-?\s*\d+\s*个\s*行动选项.*$/gm, '');
+    // ② 整行只讲「格式用：**-- 1.xxx -**」这类选项排版
+    t = t.replace(/^\s*格式(用|为)?\s*[:：].*(--|\d+\s*[、.．]\s*选项|行动选项).*$/gm, '');
+    // ③ 形如 **-- 1.选项 -** 的独立示例行
+    t = t.replace(/^\s*\*\*\s*-{1,2}\s*\d+\s*[、.．].*-\s*\*\*\s*$/gm, '');
+    // ④ 折叠连续空行
+    t = t.replace(/\n{3,}/g, '\n\n').trim();
+    return t;
+  }
+  /**
+   * 把角色卡与世界书写成存档内的两个 md 文件（写文件模式：AI 用 read_card 读进来）。
+   *
+   * 设计要点（2026-12-03，用户裁定）：
+   *   · 角色卡与世界书**不再拼进 system prompt**，改为存档目录下的两个文件；
+   *   · 系统提示词只保留运行规则（写文件契约、工具用法），与角色卡彻底分离；
+   *   · 规则优先于资料：系统提示词里明确声明「资料区与系统规则冲突时以系统为准」。
+   *
+   * @returns {{cardPath:string, wbPath:string}} 两个文件的绝对路径（失败时为空串）
+   */
+  function writeCardFiles(savePath, character, conv) {
+    const out = { cardPath: '', wbPath: '' };
+    if (!savePath || !character) return out;
+    try {
+      // ── 角色卡 ──
+      const lines = [];
+      lines.push('# 角色卡：' + String(character.name || '(未命名)'), '');
+      if (character.description) lines.push('## 角色设定', String(character.description).trim(), '');
+      if (character.personality) lines.push('## 性格特征', String(character.personality).trim(), '');
+      if (character.scenario) lines.push('## 场景设定', String(character.scenario).trim(), '');
+      if (character.system_prompt) lines.push('## 卡片附加指令', String(character.system_prompt).trim(), '');
+      if (character.post_history_instructions) {
+        lines.push('## 后置指令', String(character.post_history_instructions).trim(), '');
+      }
+      if (conv && conv.system_prompt) {
+        lines.push('## 会话附加设定', String(conv.system_prompt).trim(), '');
+      }
+      // 动作选项格式说明在新架构下无意义（选项由 finish_turn 给出），写文件时剥掉。
+      const cardText = stripLegacyActionFormat(lines.join('\n'));
+      const cardPath = safeSavePath(savePath, CARD_FILE);
+      fs.writeFileSync(cardPath, cardText, 'utf8');
+      out.cardPath = cardPath;
+
+      // ── 世界书：常驻与触发分两种文件 ──
+      //   · 常驻条目 → worldbook.md（每轮都会用到，一次写全）
+      //   · 触发条目 → worldbook/wb-NN-名称.md（**每个条目一个独立小文件**，
+      //     触发哪个就读哪个；文件名固定可覆写，不会因多次触发反复追加）
+      const wbLines = [];
+      const triggerIndex = [];
+      try {
+        const book = JSON.parse(character.character_book || '{}');
+        let entries = book.entries || (Array.isArray(book) ? book : []);
+        if (!Array.isArray(entries) && entries && typeof entries === 'object') entries = Object.values(entries);
+        const list = Array.isArray(entries) ? entries : [];
+        // ① 常驻
+        const constant = list.filter(e => e && e.constant && e.enabled !== false);
+        if (constant.length) {
+          wbLines.push('# 世界书（常驻设定）', '');
+          for (const e of constant) {
+            const title = String(e.comment || '').trim();
+            wbLines.push('## ' + (title || '条目'), String(e.content || '').trim(), '');
+          }
+        }
+        // ② 触发类：逐条写独立文件
+        // 触发条目目录直接挂在存档根下（与 worldbook.md 平级，不同名就不冲突）
+        const trigDir = path.join(savePath, WORLDBOOK_DIR);
+        if (fs.existsSync(trigDir)) {
+          // 清掉上次生成的旧条目文件，避免卡更新后残留孤儿文件
+          for (const f of fs.readdirSync(trigDir)) {
+            if (/^wb-\d+-.*\.md$/.test(f)) { try { fs.unlinkSync(path.join(trigDir, f)); } catch (err) {} }
+          }
+        }
+        fs.mkdirSync(trigDir, { recursive: true });
+        const triggers = list.filter(e => e && !e.constant && e.enabled !== false && String(e.content || '').trim());
+        triggers.forEach((e, i) => {
+          const title = String(e.comment || '').trim() || ('条目' + (i + 1));
+          // 文件名：序号 + 去非法字符的标题，固定不变（重复写 = 覆盖）
+          const safeTitle = title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30) || ('item' + (i + 1));
+          const num = String(i + 1).padStart(2, '0');
+          const fname = 'wb-' + num + '-' + safeTitle + '.md';
+          const body = '# ' + title + '\n\n' + String(e.content || '').trim() + '\n';
+          fs.writeFileSync(path.join(trigDir, fname), body, 'utf8');
+          const keys = (Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : []))
+            .map(k => String(k || '').trim()).filter(Boolean);
+          triggerIndex.push({ file: fname, title, keys });
+        });
+        // 索引：告诉 AI 有哪些触发条目可读（只列文件名与关键词，不含正文）
+        const idxLines = ['# 触发类世界书索引', '', '以下条目按关键词触发。系统判定命中时会在此列出当前可读的文件，',
+          '你可以用 read_card 的 section 参数指定文件名来读取。', ''];
+        for (const t of triggerIndex) {
+          idxLines.push('- ' + t.file + '（' + t.title + '）关键词：' + (t.keys.join('、') || '(无)'));
+        }
+        fs.writeFileSync(path.join(trigDir, '_index.md'), idxLines.join('\n'), 'utf8');
+        out.triggerIndex = triggerIndex;
+      } catch (err) { /* 世界书解析失败就写空文件 */ }
+      const wbPath = safeSavePath(savePath, WORLDBOOK_FILE);
+      fs.writeFileSync(wbPath, wbLines.length ? wbLines.join('\n') : '# 世界书\n\n（本卡没有常驻世界书条目）\n', 'utf8');
+      out.wbPath = wbPath;
+
+      console.log('[CardFile] 已写出角色卡与世界书:',
+        '卡=' + cardText.length + '字', '世界书=' + wbLines.join('\n').length + '字');
+    } catch (err) {
+      console.error('[CardFile] 写出失败:', err.message);
+    }
+    return out;
+  }
   async function finalizeStoryTurn(input) {
     const {
       conversation_id, content, fullText, replacedContent, conv, character, provider, presetProvider,
@@ -2232,6 +2352,8 @@ module.exports = (db) => {
           const roundNo = countRounds(conversation_id);
           turnState.captureTurnState(db, conversation_id, saveRow.save_path, roundNo, character, conv);
           brainStore.initStoryFile(saveRow.save_path, roundNo, replacedContent);
+          // 角色卡与世界书以文件形式投递（AI 用 read_card 读取）
+          writeCardFiles(saveRow.save_path, character, conv);
           const fileRun = await runStoryFileAgent(presetProvider, apiMessages, {
             savePath: saveRow.save_path, round: roundNo, maxSteps: 6, isAborted: () => false,
           });
@@ -2727,6 +2849,8 @@ module.exports = (db) => {
           const curRound = countRounds(conversation_id);
           turnState.captureTurnState(db, conversation_id, saveRow.save_path, curRound, character, conv);
           brainStore.initStoryFile(saveRow.save_path, curRound, replacedContent);
+          // 角色卡与世界书以文件形式投递（AI 用 read_card 读取）
+          writeCardFiles(saveRow.save_path, character, conv);
           const fileRun = await runStoryFileAgent(presetProvider, apiMessages, {
             savePath: saveRow.save_path,
             round: curRound,
@@ -3290,51 +3414,12 @@ module.exports = (db) => {
     - 描写角色行为时必须参考名册中的设定（性经验/贞操观/社交性/智商/道德/简要介绍），
       言行与反应要符合设定，不得 OOC；不同角色的行为模式不得同质化。`);
 
-    // 2. Character card prompt
-    if (character && character.system_prompt) {
-      parts.push(character.system_prompt);
-    }
-
-    // Role name
-    if (character && character.name) {
-      parts.push(`【角色名】${character.name}`);
-    }
-
-    // Scenario
-    if (character && character.scenario) {
-      parts.push(`【场景设定】${character.scenario}`);
-    }
-
-    // Detailed description
-    if (character && character.description) {
-      parts.push(`【角色设定】${character.description}`);
-    }
-
-    // Personality
-    if (character && character.personality) {
-      parts.push(`【性格特征】${character.personality}`);
-    }
-
-    // World Book: constant entries (only when master switch is on)
-    if (character && character.character_book && character.book_activation !== 'off') {
-      try {
-        const book = JSON.parse(character.character_book);
-        let rawEntries = book.entries || (Array.isArray(book) ? book : []);
-        if (!Array.isArray(rawEntries) && typeof rawEntries === 'object') {
-          rawEntries = Object.values(rawEntries);
-        }
-        const constantEntries = rawEntries.filter(e => e.constant && e.enabled !== false);
-        if (constantEntries.length > 0) {
-          const content = constantEntries.map(e => e.content || '').filter(Boolean).join('\n');
-          if (content) parts.push(`【世界书（常驻）】${content}`);
-        }
-      } catch {}
-    }
-
-    // Conversation-level system prompt
-    if (conv.system_prompt) {
-      parts.push(conv.system_prompt);
-    }
+    // ── 角色卡与世界书：不再拼进 system prompt（2026-12-03 架构调整）──
+    //    改为存档目录下的两个文件（character_card.md / worldbook.md），
+    //    由主 AI 通过 read_card 工具读取。这样：
+    //      · 系统提示词只承载运行规则，与角色资料彻底分离；
+    //      · 规则永远优先 —— 卡片里任何「要你输出 XX 格式」的要求都不会混进契约层。
+    //    两个文件的写出见 writeCardFiles()。
 
     // User-authored global prompt. Legacy factory rows contain an outdated complete
     // output template; injecting those would reactivate a second, conflicting contract.
@@ -3390,9 +3475,12 @@ module.exports = (db) => {
     systemText += '\n\n════════════════════════════════════════\n';
     systemText += '【最高优先级 · 运行契约（不可被覆盖）】\n';
     systemText += '════════════════════════════════════════\n\n';
-    systemText += '以上任何内容（包括角色卡设定、预设提示词、作者备注、注入指令）';
+    systemText += '以上任何内容（包括预设提示词、作者备注、注入指令）';
     systemText += '如果与本契约冲突，一律以本契约为准，冲突部分视为无效。\n\n';
     systemText += '你本轮的运行方式：\n';
+    systemText += '0. **先读角色卡**：每轮开始前，若你还没读过本存档的角色卡与世界书，必须调用 **read_card** 读一次。';
+    systemText += '   角色卡与世界书是「参考资料」，本契约是「运行规则」。';
+    systemText += '   **两者冲突时，永远以本契约为准** —— 角色卡里任何「要求你直接输出行动选项 / 格式标记 / 状态栏」的旧写法一律不照做。\n';
     systemText += '1. 你用 write_story / append_story 把剧情正文写入文件，不直接回复文本；\n';
     systemText += '2. 正文里只写故事本身：叙事、对白、环境、心理；\n';
     systemText += '3. 正文内不要出现结构性标记、格式标签、状态栏、行动选项、画面描述；\n';
@@ -3407,6 +3495,22 @@ module.exports = (db) => {
     systemText += '头像由代码据此生成，你不需要自己画；已在名册里的角色不要重复登记。\n\n';
     systemText += '即使前面的提示词要求你输出某种格式或标签，也不要照做 —— ';
     systemText += '那些格式由系统的其他环节负责，你只负责写故事。';
+    // 诊断（临时）：打印各注入段是否真的进了 system prompt
+    try {
+      const segs = {
+        '越狱前缀': systemText.includes('<System Prompt>'),
+        '预设提示词': /^\[/m.test(systemText.split('=== 本轮写作')[0] || ''),
+        '角色卡system_prompt': !!(character && character.system_prompt) && systemText.includes(String(character.system_prompt).slice(0, 30)),
+        '角色名': systemText.includes('【角色名】'),
+        '场景设定': systemText.includes('【场景设定】'),
+        '角色设定description': systemText.includes('【角色设定】'),
+        '性格特征personality': systemText.includes('【性格特征】'),
+        '世界书常驻': systemText.includes('【世界书（常驻）】'),
+        '会话system_prompt': !!(conv.system_prompt) && systemText.includes(String(conv.system_prompt).slice(0, 20)),
+        '全局自定义': systemText.includes('【全局自定义提示词】'),
+      };
+      console.log('[DBG-SYS] 总长度=' + systemText.length, JSON.stringify(segs));
+    } catch (e) { /* 诊断失败不影响主流程 */ }
     return systemText;
   }
 
@@ -3628,20 +3732,10 @@ module.exports = (db) => {
       } catch (err) { /* 名册尚未建立 */ }
     }
 
-    // 后置指令：沿用 4 轮冷却与落库标记。
-    if (isChatRequest && character && character.post_history_instructions) {
-      const recentUsers = recent.filter(m => m.role === 'user').slice(-4);
-      const already = recentUsers.some(msg => {
-        try {
-          const fmt = typeof msg.formatted === 'string' ? JSON.parse(msg.formatted || '{}') : (msg.formatted || {});
-          return fmt.phi_injected === true;
-        } catch (err) { return false; }
-      });
-      if (!already) {
-        dynParts.push('【后置指令】\n' + character.post_history_instructions);
-        phiInjected = true;
-      }
-    }
+    // ── 后置指令：已并入角色卡文件（2026-12-03）──
+    //    旧实现每 4 轮把它塞进用户消息末尾，属于「角色资料混进对话流」。
+    //    现在随 character_card.md 一起投递，AI 通过 read_card 读取，
+    //    与系统规则彻底分离；phiInjected 保留为 false 以兼容既有落库字段。
 
     // 世界书关键词注入：主关键词 + 可选次关键词 + 冷却。
     if (isChatRequest && !dynParts.some(part => String(part).includes('【参考资料：')) && conv && conv.character_id) {
@@ -3708,14 +3802,33 @@ module.exports = (db) => {
           }
           matched.sort((x, y) => Number(x.insertion_order ?? 100) - Number(y.insertion_order ?? 100));
           if (matched.length) {
-            const refText = '【参考资料：' + matched.map((entry, index) => {
-              const label = entry.comment ? entry.comment + '，' : '';
-              const body = String(entry.content || '');
-              const punct = body && !/[。！？；]$/.test(body.trim()) ? '。' : '';
-              return (index + 1) + '、' + label + body + punct;
-            }).join('') + '】';
-            wbInjected = matched.map(entry => ({ c: entry.comment || '', p: String(entry.content || '').slice(0, 15) }));
-            dynParts.push(refText);
+            // ⚠️ 世界书已文件化（2026-12-03）：这里**不再拼接条目正文**，
+            //    只告诉 AI「本轮命中了哪几个文件，请用 read_card 去读」。
+            //    条目正文在存档 worldbook/wb-NN-名称.md 里，按需读取。
+            try {
+              const saveRow = db.prepare('SELECT save_path FROM saves WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(conv.id);
+              const trigDir = saveRow && saveRow.save_path
+                ? path.join(saveRow.save_path, WORLDBOOK_DIR) : '';
+              const hits = [];
+              if (trigDir && fs.existsSync(trigDir)) {
+                const files = fs.readdirSync(trigDir).filter(f => /^wb-\d+-.*\.md$/.test(f));
+                for (const f of files) {
+                  let txt = '';
+                  try { txt = fs.readFileSync(path.join(trigDir, f), 'utf8'); } catch (e) { continue; }
+                  // 用该条目的关键词判断是否与当前语料相关（与上面 matched 同口径）
+                  const hit = matched.some(entry => {
+                    const keys = Array.isArray(entry.keys) ? entry.keys : (Array.isArray(entry.key) ? entry.key : []);
+                    return keys.some(k => k && txt.includes(String(k).trim()));
+                  });
+                  if (hit) hits.push(f);
+                }
+              }
+              if (hits.length) {
+                dynParts.push('【世界书触发】本轮剧情涉及以下世界书条目，请用 read_card 读取后再写正文：\n'
+                  + hits.map(f => '  · ' + f).join('\n'));
+                wbInjected = matched.map(entry => ({ c: entry.comment || '', p: String(entry.content || '').slice(0, 15) }));
+              }
+            } catch (e) { console.warn('[WorldBook] 文件索引失败:', e.message); }
           }
         }
       } catch (err) { console.warn('[WorldBook] 注入失败:', err.message); }
@@ -4295,7 +4408,49 @@ module.exports = (db) => {
             }
           } else if (c.name === 'read_story') {
             const cur = brainStore.readStory(savePath, round);
-            toolResult = cur ? ('当前正文（' + cur.length + ' 字）：\n' + cur.slice(0, 6000)) : '本轮还没有写入任何正文。';
+            toolResult = cur ? ('当前正文（' + cur.length + ' 字）：\n' + cur.slice(0, 6000)) : '本轮还没有写入任何正文。';          } else if (c.name === 'read_card') {
+            // 角色卡与世界书以文件形式投递：AI 读进来当作「参考资料」。
+            // 系统提示词与角色卡彻底分离，冲突时以系统规则为准。
+            const section = String(args.section || 'all').toLowerCase();
+            const parts = [];
+            const readFileSafe = (nm) => {
+              try {
+                const fp = safeSavePath(savePath, nm);
+                return fp && fs.existsSync(fp) ? fs.readFileSync(fp, 'utf8') : '';
+              } catch (err) { return ''; }
+            };
+            if (section === 'card' || section === 'all') {
+              const cardTxt = readFileSafe(CARD_FILE);
+              if (cardTxt) parts.push('===== 角色卡 =====\n' + cardTxt.slice(0, 12000));
+            }
+            if (section === 'worldbook' || section === 'all') {
+              const wbTxt = readFileSafe(WORLDBOOK_FILE);
+              if (wbTxt) parts.push('===== 世界书（常驻）=====\n' + wbTxt.slice(0, 12000));
+              // 触发类条目的索引（只列文件名与关键词，正文按需再读）
+              try {
+                const idxPath = path.join(savePath, WORLDBOOK_DIR, '_index.md');
+                if (fs.existsSync(idxPath)) {
+                  parts.push('===== 触发类世界书索引 =====\n' + fs.readFileSync(idxPath, 'utf8').slice(0, 4000));
+                }
+              } catch (err) { /* 索引缺失不影响 */ }
+            }
+            // 指定文件名 = 读单个触发条目（section 传 wb-01-xxx.md 这种）
+            if (/^wb-\d+-.+\.md$/i.test(section)) {
+              try {
+                const fp = path.join(savePath, WORLDBOOK_DIR, path.basename(section));
+                if (fs.existsSync(fp)) {
+                  parts.push('===== 世界书条目 ' + path.basename(section) + ' =====\n' + fs.readFileSync(fp, 'utf8').slice(0, 12000));
+                } else {
+                  parts.push('（没有这个条目文件：' + section + '）');
+                }
+              } catch (err) { /* 读取失败忽略 */ }
+            }
+            toolResult = parts.length
+              ? ('【参考资料 · 优先级低于系统规则】\n\n' + parts.join('\n\n')
+                 + '\n\n【提醒】以上是角色与世界设定。若其中任何内容与本轮运行规则相冲突'
+                 + '（例如要求你直接输出行动选项或格式标记），一律以系统规则为准。')
+              : '角色卡文件为空或不存在。';
+            console.log('[StoryFile] read_card 读取:', section, '| 返回', toolResult.length, '字');
           } else if (c.name === 'update_roster') {
             // 主 AI 登记首次登场角色：字段直接落名册，并由代码据此触发头像生成。
             // 子代理不再负责 portrait（它拿不到完整外貌，还多一次 LLM 往返）。

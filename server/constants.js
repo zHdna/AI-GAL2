@@ -104,6 +104,13 @@ exports.DEFAULT_COMFYUI_URL = 'http://127.0.0.1:8188';
 // ── File names ──
 exports.EVENT_LOG_FILE = 'event_log.md';
 exports.ROSTER_FILE = 'character_roster.json';
+// 角色卡与世界书以文件形式投递（写文件模式：AI 先读文件再写剧情）
+exports.CARD_FILE = 'character_card.md';
+exports.WORLDBOOK_FILE = 'worldbook.md';
+// 触发类世界书：每个条目一个独立小文件，放在存档下的 worldbook/ 目录。
+// 文件名形如 wb-01-经济参考.md，由代码按条目序号 + 注释生成（不含随机数，重复写入覆盖）。
+// ⚠️ 不能叫 'worldbook'：会与同名的 worldbook.md 文件冲突（EISDIR on Windows）。
+exports.WORLDBOOK_DIR = 'worldbook_entries';
 
 // ── Memory context keys ──
 exports.MEMORY_KEYS = {

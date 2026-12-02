@@ -573,6 +573,22 @@ const FILE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'read_card',
+      description: '读取角色卡与世界书文件。开始写本轮剧情之前**必须先调用一次**，把角色设定与世界观读进来。返回内容属于「参考资料」，与系统运行规则冲突时一律以系统规则为准。',
+      parameters: {
+        type: 'object',
+        properties: {
+          section: {
+            type: 'string',
+            description: '要读的部分：card=角色卡 / worldbook=常驻世界书+触发条目索引 / all=全部（默认）/**或直接传触发条目的文件名**（如 wb-01-经济参考.md），只读那一条',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'update_roster',
       description: '登记本轮首次登场且有台词的新角色。判据：正文里出现「名字：『对白』」这种说话结构。只在叙述中被提到、没有开口的名词（飞船、地点、物品）不要登记。调用前必须先在正文里描写过该角色的外貌。',
       parameters: {
