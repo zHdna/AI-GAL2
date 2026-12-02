@@ -167,16 +167,47 @@ test('isGenericName 拦截泛称但保留具体姓名', () => {
   }
 });
 
-test('fixParticipantCount 修正双人动作并保留已正确的多人标签', () => {
+test('fixParticipantCount 只校验不建议改写，原样保留标签', () => {
+  // 历史行为会把 1girl + kiss 强改成 2girls，凭空多造一个角色；
+  // 现在画面人数由子代理按剧情判定，代码不再改写。
   assert.equal(split.fixParticipantCount(''), '');
   assert.equal(split.fixParticipantCount('1girl, solo, smile'), '1girl, solo, smile');
-  assert.equal(split.fixParticipantCount('1girl, kiss'), '2girls, kiss');
-  assert.equal(split.fixParticipantCount('1boy, hugging'), '1boy, 1girl, hugging');
-  assert.equal(split.fixParticipantCount('2girls, 1boy, sex'), '1girl, 1boy, sex');
-  assert.equal(split.fixParticipantCount('2girls, kissing'), '2girls, kissing');
-  assert.equal(split.fixParticipantCount('1girl, smile'), '1girl, smile');
+  assert.equal(split.fixParticipantCount('1girl, kiss'), '1girl, kiss');
+  assert.equal(split.fixParticipantCount('1boy, hugging'), '1boy, hugging');
+  assert.equal(split.fixParticipantCount('2girls, 1boy, sex'), '2girls, 1boy, sex');
+  // checkParticipantCount 只报告矛盾，不改内容
+  assert.ok(split.checkParticipantCount('1girl, kiss').length > 0);
+  assert.equal(split.checkParticipantCount('1girl, smile'), '');
+  assert.ok(split.checkParticipantCount('2girls, sunset').length > 0);
+  assert.equal(split.checkParticipantCount('2girls, kiss'), '');
 });
 
+test('normalizeActions 统一行动选项格式（剥包裹符/序号，成功率归一）', () => {
+  const cases = [
+    ['内容【成功率 90%】', '内容【成功率 90%】'],
+    ['「内容【成功率 90%】」', '内容【成功率 90%】'],
+    ['『内容【成功率 90%】』', '内容【成功率 90%】'],
+    ['--1、「内容【成功率 90%】」', '内容【成功率 90%】'],
+    ['- 1. 内容【成功率 90%】', '内容【成功率 90%】'],
+    ['1、内容（成功率 90%）', '内容【成功率 90%】'],
+    ['内容[90%]', '内容【成功率 90%】'],
+    ['内容（90%）', '内容【成功率 90%】'],
+    ['内容【成功率90%】', '内容【成功率 90%】'],
+    ['内容【成功率 120%】', '内容【成功率 95%】'],
+    ['内容【成功率 0%】', '内容【成功率 5%】'],
+    ['没有成功率的选项', '没有成功率的选项'],
+  ];
+  for (const [input, want] of cases) {
+    assert.equal(split.normalizeActions([input])[0], want, JSON.stringify(input));
+  }
+  assert.deepEqual(split.normalizeActions([]), []);
+  assert.deepEqual(split.normalizeActions(['  ']), []);
+  // 对象形态与混合形态
+  assert.deepEqual(
+    split.normalizeActions(['「选项A【90%】」', { text: '选项B（85%）' }, '- 3. 选项C']),
+    ['选项A【成功率 90%】', '选项B【成功率 85%】', '选项C']
+  );
+});
 test('buildButlerResult 间接归一化 portrait 并过滤泛称', () => {
   const single = split.buildButlerResult({
     mood: ' BLUE ', actions: ['观察', null, 42], summarize: ' 摘要 ', status: { hp: '3' },
@@ -210,11 +241,15 @@ test('buildButlerResult 清洗 debutImagePrompt 并约束视频字段', () => {
   assert.equal(r.fixedText, '');
   assert.equal(r.memory, '');
   assert.equal(r.parseFailed, false);
-  const empty = split.buildButlerResult({ triggerImage: true, triggerVideo: true, videoPrompt: ' ' });
-  assert.equal(empty.mood, 'nomal');
-  assert.equal(empty.triggerImage, false);
-  assert.equal(empty.triggerVideo, false);
-  assert.equal(empty.videoPrompt, '');
+  // 新架构：主 AI 只给 triggerImage（画面提示词由子代理补），true 必须保留不被降级。
+  const wantImg = split.buildButlerResult({ triggerImage: true, triggerVideo: true, videoPrompt: ' ' });
+  assert.equal(wantImg.mood, 'nomal');
+  assert.equal(wantImg.triggerImage, true, '主AI 的 triggerImage=true 不得被空 imagePrompt 降级');
+  assert.equal(wantImg.triggerVideo, false);
+  assert.equal(wantImg.videoPrompt, '');
+  // 未要求出图时保持 false。
+  const noImg = split.buildButlerResult({});
+  assert.equal(noImg.triggerImage, false);
 });
 
 test('syncAfterMessageDeletion 删除中间轮后重排文件并重建记忆', () => withSave((savePath) => {
@@ -308,7 +343,7 @@ test('buildButlerResult 中场景 CG 与 NSFW 结束空镜互斥', () => {
     mood: 'relaxed', triggerImage: true, imagePrompt: ' 1girl, kiss, sunset ', nsfwEnd: true, sceneImagePrompt: 'empty room',
   });
   assert.equal(scene.triggerImage, true);
-  assert.equal(scene.imagePrompt, '2girls, kiss, sunset');
+  assert.equal(scene.imagePrompt, '1girl, kiss, sunset'); // 不再强行改写人数，交由子代理判定
   assert.equal(scene.nsfwEnd, false);
   assert.equal(scene.sceneImagePrompt, '');
   const end = split.buildButlerResult({

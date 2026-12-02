@@ -755,7 +755,9 @@ function buildPortraitPromptNatural(re) {
   // Single-character anchor: harem / multi-character base models (e.g. miaomiaoHarem)
   // will otherwise fill a square canvas with two people. Appending an explicit solo
   // anchor strongly biases Qwen-Image / SDXL pipelines toward ONE subject.
-  return 'A portrait of ' + parts.join(', ') + ', solo, a single character, only one person, no other characters';
+  // 单人锚点只保留 solo：实测堆叠 a single character / only one person / no other characters
+  // 反而干扰模型（否定词越多，画面元素越容易失控），solo 一个标签已足够。
+  return 'A portrait of ' + parts.join(', ') + ', solo';
 }
 
 /**
@@ -901,6 +903,10 @@ function extractCGCharacterTags(rosterEntry) {
       // Strip quality prefix tags (handles both default and custom prefixes)
       .filter(t => !/^(masterpiece|best[+_]quality|ultra[-_]detailed|highres|absurdres|incredibly_absurdres)$/i.test(t))
       .filter(t => !isExcluded(t));
+    // ⚠️ 去掉人数标签：每个角色各带一个 1girl/1boy，多人 CG 拼接后会变成
+    //    「1boy, …, 1girl, …, 1girl」三个人数标签，第二趟会据此写出 three people。
+    //    人数统一由调用方按参与者总数生成一条。
+    charTags = charTags.filter(t => !/^(\d+girls?|\d+boys?|\d+futa|multiple_girls|multiple_boys)$/i.test(t));
     // Append 下装 tag if present (CG-only field)
     const bottom = rosterEntry['下装'];
     if (bottom && bottom.trim()) {
@@ -1698,27 +1704,64 @@ module.exports = (db) => {
       }
     } catch (err) { /* 回落主供应商 */ }
 
-    let butlerResult;
-    try {
-      const worldStateText = renderWorldStateBrief(worldState);
-      const agentOut = await callMergedAgent(
-        butlerProvider, fullText, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText, hasMVU
-      );
-      butlerThinking = agentOut.thinking || '';
-      const agentJson = parseMergedAgentJson(agentOut.raw);
-      if (agentJson) {
-        butlerResult = brainSplit.buildButlerResult(agentJson, { sceneState });
-      } else {
-        butlerResult = brainSplit.buildButlerResult({ mood: 'nomal', actions: [], summarize: '', status: {} }, { sceneState });
-        butlerResult.parseFailed = true;
-        butlerParseFailed = true;
-        console.warn('[StoryAgent] 子代理输出不可解析，降级为纯正文渲染:', String(agentOut.raw || '').slice(0, 200));
-      }
-    } catch (err) {
-      butlerResult = brainSplit.buildButlerResult({ mood: 'nomal', actions: [], summarize: '', status: {} }, { sceneState });
-      butlerResult.parseFailed = true;
+    // ── 新架构：主 AI 负责整套叙事（正文 + mood/actions/summarize/status/worldStatePatch/triggerImage），
+    //    剧情子代理只在【需要出图】时按需调用，专注画面提示词。
+    //    好处：少一次串行往返（实测省 13~14s），行动选项不再依赖子代理的 JSON 稳定性。
+    const mainFields = input.turnFields || {};
+    if (!input.turnFields) {
+      console.warn('[StoryAgent] 主AI未通过 finish_turn 给出字段，行动选项将为空');
       butlerParseFailed = true;
-      console.error('[StoryAgent] 子代理调用失败，降级为纯正文渲染:', err.message);
+    }
+    let butlerResult = brainSplit.buildButlerResult({
+      mood: mainFields.mood,
+      actions: mainFields.actions,
+      summarize: mainFields.summarize,
+      status: mainFields.status,
+      worldStatePatch: mainFields.worldStatePatch,
+      triggerImage: !!mainFields.triggerImage,
+    }, { sceneState });
+    console.log('[StoryAgent] 主AI字段 | mood=' + butlerResult.mood +
+      ' | actions=' + butlerResult.actions.length +
+      ' | summarize=' + (butlerResult.summarize ? '有' : '无') +
+      ' | triggerImage=' + butlerResult.triggerImage);
+
+    // 子代理只在以下任一成立时调用（方案 B，2026-12-02 用户拍板）：
+    //   1) 主 AI 判定本轮要出图；
+    //   2) 场景处于 NSFW —— 亲密场景一律出 CG，这是旧链延续下来的产品取向，
+    //      即使主 AI 写 triggerImage:false 也尊重场景状态强制出图；
+    //   3) 有角色本存档首次登场，需要登场 CG 提示词。
+    // 三条都不成立时整趟跳过，省掉一次串行 LLM 调用（实测 13~14 秒）。
+    const needsMedia = butlerResult.triggerImage || sceneState === 'NSFW' || debutNames.length > 0;
+    if (needsMedia) {
+      try {
+        const worldStateText = renderWorldStateBrief(worldState);
+        const agentOut = await callMergedAgent(
+          butlerProvider, fullText, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText, hasMVU
+        );
+        butlerThinking = agentOut.thinking || '';
+        const agentJson = parseMergedAgentJson(agentOut.raw);
+        if (agentJson) {
+          const media = brainSplit.buildButlerResult(agentJson, { sceneState });
+          // 画面字段取子代理；叙事字段仍以主 AI 为准（不被子代理覆盖）。
+          butlerResult.portrait = media.portrait;
+          butlerResult.debutImagePrompt = media.debutImagePrompt;
+          butlerResult.imagePrompt = media.imagePrompt || butlerResult.imagePrompt;
+          butlerResult.triggerImage = media.triggerImage || butlerResult.triggerImage;
+          butlerResult.nsfwEnd = media.nsfwEnd;
+          butlerResult.sceneImagePrompt = media.sceneImagePrompt;
+          butlerResult.triggerVideo = media.triggerVideo;
+          butlerResult.videoPrompt = media.videoPrompt;
+          console.log('[StoryAgent] 子代理画面字段 | triggerImage=' + butlerResult.triggerImage +
+            ' | portrait=' + (butlerResult.portrait ? '有' : '无') +
+            ' | nsfwEnd=' + butlerResult.nsfwEnd);
+        } else {
+          console.warn('[StoryAgent] 子代理输出不可解析，画面字段降级为空:', String(agentOut.raw || '').slice(0, 200));
+        }
+      } catch (err) {
+        console.error('[StoryAgent] 子代理调用失败，画面字段降级为空:', err.message);
+      }
+    } else {
+      console.log('[StoryAgent] 本轮无需出图，跳过剧情子代理');
     }
 
     // 代码是场景状态的最终权威：日常绝不生图，NSFW 才允许 triggerImage。
@@ -1940,6 +1983,8 @@ module.exports = (db) => {
           conversationId: conversation_id,
           cardName,
           kind: 'cg',
+          // 子代理判定的人物名单（谁真的在画面里），优先于代码按正文猜。
+          participants: butlerResult.participants,
         });
         cgFinalPrompt = spec.prompt;
         if (cgFinalPrompt && cgFinalPrompt.length > 20) {
@@ -1972,6 +2017,7 @@ module.exports = (db) => {
         triggerVideoGeneration({
           conversation_id, cgPrompt: cgFinalPrompt, videoPrompt: butlerResult.videoPrompt,
           character_name: (character && character.name) || 'video', card_name: cardName, source: 'story-agent',
+          participants: butlerResult.participants,
         });
       } catch (err) { console.warn('[VideoGen] trigger failed:', err.message); }
     }
@@ -1984,6 +2030,7 @@ module.exports = (db) => {
       try {
         brainStore.writeMeta(savePath, roundNo, {
           sceneState, mood: butlerResult.mood, actions: butlerResult.actions,
+          participants: butlerResult.participants, // 子代理判定的画面人物，便于复核对不上时排查
           summarize: butlerResult.summarize, status: butlerResult.status,
           portrait: butlerResult.portrait, triggerImage: butlerResult.triggerImage,
           imagePrompt: butlerResult.imagePrompt, debutImagePrompt: butlerResult.debutImagePrompt,
@@ -2119,6 +2166,7 @@ module.exports = (db) => {
       let rollRetryUsed = false;
       let rollViolation = null;
       const maxAttempts = 2;
+      let lastTurnFields = null; // finish_turn 字段需要跨 try 块传递给 finalizeStoryTurn
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const saveRow = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(conversation_id);
@@ -2131,6 +2179,7 @@ module.exports = (db) => {
           });
           response = fileRun.text;
           reasoningText = fileRun.reasoning || '';
+          lastTurnFields = fileRun.turnFields || null;
           if (!response.trim()) throw new Error('模型没有往剧情文件写入任何内容（工具调用失败或模型未响应）');
 
           if (rollEnabled && judgement && !rollRetryUsed) {
@@ -2166,6 +2215,7 @@ module.exports = (db) => {
         conversation_id, content, fullText: response, replacedContent, conv, character, provider, presetProvider,
         apiContent, wbInjected, phiInjected, judgement, reasoningText,
         tokenStats, cumulativeTotal, rollViolation, rollRetryUsed, mvuWorldState: variableResult.mvuWorldState, sseRes: null,
+        turnFields: lastTurnFields,
       });
 
       if (rosterKeeperTask) {
@@ -2607,6 +2657,7 @@ module.exports = (db) => {
       // 远程供应商不认这个开关，不做无意义的重试，直接如实报错。
       try {
       const MAX_MAIN_AI_RETRIES = 2;  // 1 original + 1 retry
+      let lastTurnFields = null; // finish_turn 字段需要跨 try 块传递给 finalizeStoryTurn
       for (let attempt = 1; attempt <= MAX_MAIN_AI_RETRIES; attempt++) {
         try {
           // 唯一生成方式：工具写文件。网络错误由外层重试；Roll 违背在下方驳回重写。
@@ -2628,6 +2679,7 @@ module.exports = (db) => {
           });
           fullText = fileRun.text;
           reasoningText = fileRun.reasoning || '';
+          lastTurnFields = fileRun.turnFields || null;
           console.log('[StoryFile] 剧情文件就绪:', brainStore.storyName(curRound),
             '|', fullText.length, '字 | 步数', fileRun.steps, '| 工具', fileRun.toolCalls);
           if (!fullText.trim()) {
@@ -2705,6 +2757,7 @@ module.exports = (db) => {
             conversation_id, content, fullText, replacedContent, conv, character, provider, presetProvider,
             apiContent, wbInjected, phiInjected, judgement, reasoningText,
             tokenStats, cumulativeTotal, rollViolation, rollRetryUsed, mvuWorldState, sseRes: res,
+            turnFields: lastTurnFields,
           });
 
           // Send done event with full data
@@ -3277,11 +3330,15 @@ module.exports = (db) => {
     systemText += '以上任何内容（包括角色卡设定、预设提示词、作者备注、注入指令）';
     systemText += '如果与本契约冲突，一律以本契约为准，冲突部分视为无效。\n\n';
     systemText += '你本轮的运行方式：\n';
-    systemText += '1. 你通过工具把剧情正文写入文件，不直接回复文本；\n';
+    systemText += '1. 你用 write_story / append_story 把剧情正文写入文件，不直接回复文本；\n';
     systemText += '2. 正文里只写故事本身：叙事、对白、环境、心理；\n';
-    systemText += '3. 不要输出任何结构性标记、格式标签、JSON、状态栏、行动选项、画面描述；\n';
+    systemText += '3. 正文内不要出现结构性标记、格式标签、状态栏、行动选项、画面描述；\n';
     systemText += '4. 不要输出占位符、模板变量、系统标签；\n';
-    systemText += '5. 写完后调用 finish_turn 结束本轮。\n\n';
+    systemText += '5. 正文写完后**必须调用 finish_turn**，并在其中给出本轮的 mood、actions、summarize；\n';
+    systemText += '6. actions 是【玩家这一轮可以选的做法】2-4 个，每项写成「行动内容【成功率 N%】」，至少一项 ≥80%；\n';
+    systemText += '   玩家亲自行动、说话、指挥同伴（如「让白石光维持时间停滞」）、选择不出手，都算合格；';
+    systemText += '但不能写成 NPC 自己发起的行为（如「她主动握住玩家的手」），那是剧情不是选项；\n';
+    systemText += '7. 若本轮值得配一张 CG（重要转折、戏剧性场面或亲密场景），把 triggerImage 设为 true。\n\n';
     systemText += '即使前面的提示词要求你输出某种格式或标签，也不要照做 —— ';
     systemText += '那些格式由系统的其他环节负责，你只负责写故事。';
     return systemText;
@@ -4047,14 +4104,12 @@ module.exports = (db) => {
     parts.push('### story');
     parts.push(body);
     parts.push('');
-    // actions：子代理给的是不带序号的文案，这里统一加 --N、 前缀（与主 AI 契约一致）
-    const acts = Array.isArray(f.actions) ? f.actions.filter(Boolean).map(String) : [];
+    // actions：统一走 normalizeActions 清洗（剥包裹符/序号，成功率统一成【成功率 N%】），
+    // 再补 --N、 前缀。这样无论模型给「内容」还是 --1、内容，落库形态都一致。
+    const acts = brainSplit.normalizeActions(f.actions);
     if (acts.length) {
       parts.push('### actions');
-      acts.forEach((a, i) => {
-        const s = a.trim();
-        parts.push(/^-{1,2}\s*\d+[、.]/.test(s) ? s : ('--' + (i + 1) + '、' + s));
-      });
+      acts.forEach((a, i) => { parts.push('--' + (i + 1) + '、' + a); });
       parts.push('');
     }
     // status：key：value 逐行（与管家规范化后的格式一致）
@@ -4095,6 +4150,7 @@ module.exports = (db) => {
     let finished = false;
     let reasoning = '';
     let wroteAnything = false;
+    let turnFields = null; // finish_turn 带出的结构化字段（主 AI 负责，不再走子代理提取）
     // 每轮只带 system/user 上下文，不带上一轮工具记录，避免模型模仿旧输出形态。
     const convo = messages.map(m => ({ role: m.role, content: m.content }));
 
@@ -4175,7 +4231,20 @@ module.exports = (db) => {
             toolResult = cur ? ('当前正文（' + cur.length + ' 字）：\n' + cur.slice(0, 6000)) : '本轮还没有写入任何正文。';
           } else if (c.name === 'finish_turn') {
             finished = true;
-            toolResult = wroteAnything ? '已结束本轮。' : '已结束，但本轮没有任何正文写入。';
+            // 主 AI 在收尾工具里一次性给出本轮结构化字段（取代原剧情子代理的提取职责）。
+            turnFields = {
+              mood: args.mood,
+              actions: args.actions,
+              summarize: args.summarize,
+              status: args.status,
+              triggerImage: args.triggerImage,
+              worldStatePatch: args.worldStatePatch,
+            };
+            console.log('[StoryFile] finish_turn 字段 | mood=' + String(args.mood || '') +
+              ' | actions=' + (Array.isArray(args.actions) ? args.actions.length : '非法') +
+              ' | summarize=' + (args.summarize ? '有' : '无') +
+              ' | triggerImage=' + String(!!args.triggerImage));
+            toolResult = (wroteAnything ? '已结束本轮。' : '已结束，但本轮没有任何正文写入。');
           } else {
             toolResult = '未知工具：' + c.name;
           }
@@ -4188,7 +4257,7 @@ module.exports = (db) => {
 
     const text = brainStore.readStory(savePath, round);
     console.log('[StoryFile] 完成 | 步数:', steps, '| 工具调用:', toolCalls, '| 正文:', text.length, '字');
-    return { text, steps, toolCalls, reasoning, aborted: isAborted() };
+    return { text, steps, toolCalls, reasoning, aborted: isAborted(), turnFields };
   }
 
   function parseMergedAgentJson(raw) {
@@ -4654,9 +4723,13 @@ module.exports = (db) => {
 
 === 输出规则（违反任何一条都算失败）===
 1. 只输出一行 JSON：{"prose":"..."}，prose 是【纯英文】。
-2. prose 里【绝对不能出现任何标签】：不得出现下划线标签（black_hair / 1girl / half_body / nsfw …）、不得出现逗号标签串、不得出现 character: / participant: 等字段前缀。
+2. prose 用纯自然语言，把标签全部翻译掉：下划线标签、逗号标签串、character: / participant: 前缀都不进 prose。
    把标签翻译成自然语言：1girl → a young woman / the girl；black_hair → with long black hair；half_body → a half-body (waist-up) shot；nsfw → 用画面本身表达成人向内容（裸露 / 亲密），不要写 "nsfw" 这个词。
-3. 保留标签包里的【全部信息】：人数与性别、种族特征、发型发色瞳色、身材、服装（含颜色）、道具、场景锚点。一个都不能丢，也不要编造标签包里没有的人物。
+3. 保留标签包里的【全部信息】：人数与性别、种族特征、发型发色瞳色、身材、服装（含颜色）、道具、场景锚点。
+   ⚠️【人数必须与标签包的人数标签严格一致】标签包开头的 1girl / 1boy / 2girls / 1boy, 1girl 就是画面上的人数。
+   · 标签包写 1girl → 画面里只能有一个女性，绝不能多写第二个人、也不能写「the other girl」；
+   · 标签包写 1boy, 1girl → 一男一女，共两人；写 2girls → 两个女性，共两人；
+   · 不得因为正文里提到其他角色就把他/她写进画面，也不得自行增加人物。
 3.1 ⚠️【姿势最高优先级 —— 违反本条即整条作废】
    · 输入里的【姿势锚点】是用户剧情原文，**姿势以它为准**。你写的散文里，人物体位/朝向/四肢位置/接触方式必须与它**逐项一致**，不得为了句子通顺而改换姿势。
    · 标签包里的姿势标签必须**落到散文里**，且形态对应：
@@ -4674,7 +4747,7 @@ module.exports = (db) => {
 6. 写实取向：这是相机拍到的画面，不要写 anime / illustration / cel shaded / 二次元 这类词；也不要写分辨率、采样器、CFG、seed、权重数字。
 7. 任务为 debut 时：第一句必须明确是 half-body（waist-up）取景，并且必须描述【场景原句】里的当前场景。
    任务为 video 时：除画面信息外必须写清主体的动作/姿态变化、镜头推进/摇移与光线氛围的流动，不能只写静图构图。
-8. 禁止中文；除 JSON 外不要输出任何解释、前言或代码块标记。
+8. 只输出 JSON，不附解释或代码块标记。
 
 === 正确示例（仅示意格式，内容须与当前场景一致）===
 {"prose":"A half-body waist-up shot of a young woman with very long black hair tied in a high bun, violet eyes and a slender figure, wearing a red silk gown with a high slit and holding a solid gold bell in both hands. She stands in a grand marble hall at night, the character filling most of the frame while the hall recedes behind her. Cold starlight falls from above onto her face and bare shoulders, the red silk catching the light against the dark stone platform, with the far arches softly out of focus."}
@@ -4743,6 +4816,24 @@ try {
       '| has english_name:', !!(entry.english_name && /^[\x00-\x7F]+$/.test((entry.english_name || '').toString().trim())));
   };
 
+  // 0) 【最高优先级】子代理明确判定的人物名单：它读过剧本正文与名册，
+  //    比代码扫字符串更懂「谁真的在画面里」。只有它给不出时，才回退下面的字段匹配。
+  const agentParticipants = Array.isArray(opts.participants) ? opts.participants.filter(Boolean) : [];
+  if (agentParticipants.length) {
+    for (const nm of agentParticipants) {
+      const key = String(nm || '').trim();
+      if (!key) continue;
+      let entry = fr[key];
+      if (!entry) {
+        for (const name of Object.keys(fr)) {
+          if (name === key || name.includes(key) || key.includes(name)) { entry = fr[name]; break; }
+        }
+      }
+      if (entry) addParticipant(entry, 'agent-participants');
+      else console.log('[StoryAgent] CG: 子代理给出的参与者不在名册中，忽略:', key);
+    }
+    console.log('[StoryAgent] CG participants FROM AGENT:', agentParticipants.join(', '));
+  }
   // 1) Main subject from `character:` field (exact/fuzzy match in roster)
   const cgCharRaw = (ip.match(/character:\s*([^;\n]+)/)?.[1]?.trim()) || '';
   if (cgCharRaw) {
@@ -4771,8 +4862,11 @@ try {
     }
   }
 
-  // 3) Scene-prose match: any roster entry (excluding the card) whose name or
-  //    clean-ASCII english_name appears in the scene description is a participant.
+  // 3) Scene-prose match（最低优先级兜底）：仅在前面都没解析出人时才用。
+  //    名字出现在文案里不等于人在画面里 —— 「她想起了白石光」不该把白石光画进来。
+  if (cgParticipants.length === 0) {
+  //    any roster entry (excluding the card) whose name or clean-ASCII english_name
+  //    appears in the scene description is treated as a participant.
   const sceneNorm = ip
     .replace(/character:\s*[^;\n]*/gi, '')
     .replace(/participant:\s*[^;\n]*;?\s*/gi, '')
@@ -4788,6 +4882,7 @@ try {
     cand.push(name.toLowerCase().replace(/\s+/g, ''));
     if (cand.some(c => c && sceneNorm.includes(c))) addParticipant(re, 'scene-prose');
   }
+  }  // end of scene-prose fallback
 
   if (cgParticipants.length === 0) {
     console.warn('[StoryAgent] ⚠️ CG: NO participants resolved from roster — prompt will carry features only if present in scene text.');
@@ -4837,7 +4932,13 @@ if (participantMatch2) {
 const participantUnits = [];
 for (const re of cgParticipants) {
   if (isAnimaHybridGenMode(cgGenMode)) {
-    const appearance = buildPortraitPromptNatural(re).replace(/^A portrait of\s+/i, '');
+    // ⚠️ 必须剥掉 portrait 版自带的 solo 锚定尾巴（"solo, a single character, only one person,
+    //    no other characters"）：多人 CG 里每个参与角色各带一串「只有一个人」的强否定指令，
+    //    会与 2girls / 1boy,1girl 这类人数标签直接打架，实测就是画出多余角色的主因。
+    const appearance = (buildPortraitPromptNatural(re) || '')
+      .replace(/^A portrait of\s+/i, '')
+      .replace(/,\s*solo,[\s\S]*$/i, '')
+      .trim();
     const en = (re.english_name || '').toString().trim();
     const enName = (en && /^[\x00-\x7F]+$/.test(en)) ? en : '';
     if (appearance) participantUnits.push(enName ? `${appearance} (${enName})` : appearance);
@@ -4940,7 +5041,49 @@ if (isProseGenMode(cgGenMode)) {   // anima 与 natural 共用画家第一趟的
     : [];
   const sceneTags = stripped.split(',').map(t => t.trim().replace(/\s+/g, '_')).filter(Boolean);
   const fbTags = participantTags ? participantTags.split(',').map(t => t.trim()).filter(Boolean) : [];
-  const allTags = [...unitTags, ...sceneTags, ...fbTags];
+  // ⚠️ 关键修复（2026-12-02）：每个参与者自带一个人的 1girl/1boy 标签，
+  //    直接拼接会得到「1boy, …, 1girl, …, 1girl, …」——第二趟改写看到三个人数标签，
+  //    就会把画面写成 three people（实测事故：只有两人的亲密场景被画成三人）。
+  //    这里先把所有单人数标签摘掉，再按「去重后的总人数」写**唯一一条**人数标签。
+  const COUNT_TAG_RE = /^(\d+girls?|\d+boys?|\d+futa|multiple_girls|multiple_boys|solo|no_humans)$/i;
+  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const lower = 'abcdefghijklmnopqrstuvwxyz';
+  const allRaw = [...unitTags, ...sceneTags, ...fbTags];
+  const nonCountTags = [];
+  const seen = new Set();
+  for (const t of allRaw) {
+    if (COUNT_TAG_RE.test(t)) continue;      // 人数标签单独处理
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue;               // 顺带去重（多人共享属性）
+    seen.add(k);
+    nonCountTags.push(t);
+  }
+  // 人数 = 去重后的参与者个数；没有参与者时沿用原文里的人数标签（场景空镜等）。
+  const countTagsInScene = [...unitTags, ...sceneTags, ...fbTags].filter(t => COUNT_TAG_RE.test(t));
+  const personCount = cgParticipants.length;
+  let countTag = '';
+  if (personCount >= 2) {
+    // 按参与者的性别标签统计，拼成 danbooru 标准人数写法（如 1boy, 2girls）。
+    const perPerson = cgParticipants.map(pp => {
+      const rg = String((pp && pp['种族性别']) || '').toLowerCase();
+      if (/(^|_)(futa)\b/.test(rg)) return 'futa';
+      if (/(^|_)(boy|male|man)\b/.test(rg)) return 'boy';
+      return 'girl';
+    });
+    const boys = perPerson.filter(x => x === 'boy').length;
+    const girls = perPerson.filter(x => x === 'girl').length;
+    const futas = perPerson.filter(x => x === 'futa').length;
+    const parts = [];
+    if (futas) parts.push(futas + 'futa');
+    if (boys) parts.push(boys + 'boy' + (boys > 1 ? 's' : ''));
+    if (girls) parts.push(girls + 'girl' + (girls > 1 ? 's' : ''));
+    countTag = parts.join(', ') || (personCount + 'girls');
+  } else if (personCount === 1) {
+    countTag = countTagsInScene[0] || '1girl';
+  } else if (countTagsInScene.length) {
+    countTag = countTagsInScene[0];
+  }
+  const allTags = countTag ? [countTag, ...nonCountTags] : nonCountTags;
   cgTags = 'nsfw, ' + (customCGPrefix ? customCGPrefix + ', ' : 'masterpiece, best+quality, ') + allTags.join(', ');
 }
 
@@ -5620,6 +5763,7 @@ if (isPureNaturalGenMode(cgGenMode)) {
           conversationId: conversation_id,
           cardName: o.card_name || '',
           kind: 'video',
+          participants: o.participants || [],
         });
         prompt = built.prompt;
         source = 'video-prompt';

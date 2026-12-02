@@ -32,9 +32,30 @@ const SECTION = { MOOD: 'mood', STORY: 'story', ACTIONS: 'actions', SUMMARIZE: '
 const NARRATIVE_DIRECTIVE = [
 '',
 '=== 本轮写作 ===',
-'只写本轮剧情正文，不要输出任何标题、JSON、行动选项或状态栏。',
+'**正文**（write_story / append_story 的 content）：只写故事本身，不要标题、JSON、选项或状态栏。',
 '对白必须独立成行，写成「角色名：『对白』」——不要用「」或引号把整句对白再包一层。',
-'只输出故事本身，不要附带任何结构性标记或元数据。',
+'',
+'=== 收尾（finish_turn） ===',
+'正文写完后**必须调用 finish_turn**，一次性给出本轮的结构化字段：',
+'- mood：battle / blue / ceremony / relaxed / nomal / suspense 之一（拼写是 nomal）。',
+'- actions：2-4 个**玩家可以选的做法**，每项写成「行动内容【成功率 N%】」，N 为 5-95 的整数。',
+'  ⚠️ 唯一标准：这些是「玩家这一轮要做什么」，由玩家来选、由玩家的决定来推动剧情。',
+'  合格的选项（都以玩家为主语，可以是省略「我」的祈使式）：',
+'    · 玩家直接行动：「握住她的手」「推开门走进去」「挡在她身前」「捡起地上的碎片」；',
+'    · 玩家说话：「问她叫什么名字」「警告她别动」「答应她的请求」；',
+'    · 玩家指挥同伴：「让白石光维持时间停滞」「叫千夏掩护撤离」「命令她退后」——',
+'      只要是**玩家下达指令**，指挥同伴完全是玩家的合法做法，算合格选项；',
+'    · 玩家选择不出手：「先按兵不动，观察局势」「假装什么都没看见」。',
+'  不合格的选项（由 NPC 自己发起，玩家无从选择）：',
+'    「白石光主动握住玩家的手」「她凑近耳语」「系统核心弹出警报」「千夏上前搭话」——',
+'      这些是 NPC 自己的行为，应该写进剧情正文，不能当成玩家的选项。',
+'  自检：把选项补成「玩家选择：___」，读得通就是合格；',
+'    如果读出来变成「NPC 要 ___」，就必须改写成玩家的做法。',
+'  至少一项成功率 ≥80%；选项要能推进剧情，可以基于当前处境自然延伸，不必局限在正文已写明的动作。',
+'- summarize：一行摘要，格式「时间 | 地点 | 人物 | 当前事件」，提炼关键事件而不是照搬首句。',
+'- status：正文出现地点、时间、关系变化等状态信息时填对象，没有就传 {}。',
+'- triggerImage：本轮是否值得配一张 CG。日常对话传 false；戏剧性场面、重要转折或亲密场景传 true。',
+'- worldStatePatch：仅当输入给出【当前状态变量】时才填 RFC 6902 补丁数组，否则传 []。',
 ].join('\n');
 
 /**
@@ -42,33 +63,23 @@ const NARRATIVE_DIRECTIVE = [
  * ⚠️ 刻意保持精简（实测：为凑缓存阈值扩写反而更贵）。
  */
 const MERGED_AGENT_SYS = [
-'你是视觉小说引擎的数据提取器。你不写剧情、不续写、不替角色说话，只从给定正文提取结构化数据。',
+'你是视觉小说引擎的**画面导演**。你不写剧情、不续写、不替角色说话，只根据本轮正文决定画面怎么呈现。',
+'氛围、行动选项、摘要、世界状态由主 AI 负责，你**只产出画面相关字段**。',
 '',
 '只输出一行 JSON，不要代码块标记，不要任何解释：',
-'{"mood":"...","actions":[...],"summarize":"...","status":{},"portrait":null,"triggerImage":false,"imagePrompt":"","worldStatePatch":[]}',
+'{"participants":[],"portrait":null,"triggerImage":false,"imagePrompt":"","debutImagePrompt":null,"nsfwEnd":false,"sceneImagePrompt":"","triggerVideo":false,"videoPrompt":""}',
 '',
-'=== mood ===',
-'只能取：battle / blue / ceremony / relaxed / nomal / suspense（注意拼写是 nomal，不是 normal）。',
-'',
-'=== actions ===',
-'从正文里已经写明的行动方向整理 2-4 个，不得编造原文未出现的人物/地点/道具。',
-'每项格式：选项内容【成功率 N%】，N 为 5-95 整数；至少一项 ≥80%；正文已有成功率则保留原值。',
-'',
-'=== summarize ===',
-'一行：时间 | 地点 | 人物 | 当前事件摘要。提炼关键事件，不是照搬首句。',
-'',
-'=== worldStatePatch（世界状态增量） ===',
-'仅当输入包含【当前状态变量】或明确标注 MVU 时输出本字段；否则必须为 []。',
-'它是 RFC 6902 JSON Patch 数组，只能更新输入中已存在的状态变量，绝对不得编造变量或路径。',
-'path 使用 /key 或 /父级/子级 的 JSON Pointer；中文键可直接写，键内 / 转义为 ~1，~ 转义为 ~0。',
-'支持 add、replace、remove、delta、inc、move、copy、test、mul、min、max、push、pop、pull、addToSet、insert。',
-'replace/add 写完整 value；delta/inc 的 value 是增减量（可为负）；remove 不需要 value；move/copy 还需要 from。',
-'只输出本轮正文明确导致的变化，无变化则 []；不得借状态补丁改写剧情或设定。',
-'',
-'=== status ===',
-'正文出现状态信息时才填，否则 {}。规范化为 key:value 纯文本对象，去掉 emoji 与修饰词。',
-'',
-'=== portrait ===',
+
+'=== participants（本轮出现在画面里的角色） ===',
+'看【角色名册】与本轮正文，判断**画面上真正看得见谁**，输出这些角色的名字数组。',
+'判定标准：',
+'  · 正文里正在该场景中、且会被镜头拍到的角色 → 加入；',
+'  · 只被提及、回忆、不在现场（离开、尚未到场、心里想到的人）→ 不加入；',
+'  · 主角/玩家视角角色按正文决定（第一人称通常不单独入画）。',
+'数量直接决定人数标签：1 人 → 1girl 或 1boy；2 人 → 2girls / 1boy, 1girl / 2boys；',
+'必须在 imagePrompt 的 Hard Tags 里写出与 participants 数量一致的标签。',
+'名字必须与名册完全一致；名册里没有的角色不要写。',
+'','=== portrait ===',
 '只有「正文里开口说话、但名册中不存在或标注(无头像)/(生成失败)」的角色才输出；',
 '(已有头像)/(头像生成中) → null，绝不重复生成。主角/玩家不输出。',
 '⚠️ 只给【有具体姓名的角色】输出 portrait。泛称、身份词、群体词一律跳过，例如：',
@@ -95,12 +106,10 @@ const MERGED_AGENT_SYS = [
 '    triggerImage:false、imagePrompt:""、nsfwEnd:true，并输出 sceneImagePrompt；',
 '· 状态=流程中 且 仍在场景内 → 按上面生图规则出 CG，nsfwEnd:false、sceneImagePrompt:""；',
 '· 状态=不在流程中 → nsfwEnd 一律 false、sceneImagePrompt 一律 ""。',
-'sceneImagePrompt 硬性要求（画面里绝对不能有任何人）：',
-'· 禁止任何角色名、禁止 1girl/1boy/1futa、禁止人物外观/服装/表情/动作；',
-'· 只写【场景本身】：地点、空间陈设、时间、光线方向、天气、遗留物',
-'  （揉皱的床单、半开的窗、桌上的杯子）、气氛；',
-'· 必须包含 safe 与 no_humans；',
-'· ⚠️ nsfwEnd 与 triggerImage 不得同时为 true。',
+'sceneImagePrompt 只写空景（画面里无人）：',
+'· 内容：地点、空间陈设、时间、光线方向、天气、遗留物（揉皱的床单、半开的窗）、气氛；',
+'· 开头写 safe, no_humans；',
+'· nsfwEnd 与 triggerImage 二选一。',
 '',
 '=== 视频（videoPrompt） ===',
 '仅当输入里出现【视频生成条件】时才可能产出，否则 triggerVideo 一律 false、videoPrompt 一律 ""。',
@@ -108,15 +117,14 @@ const MERGED_AGENT_SYS = [
 'videoPrompt 描述**运动与运镜**（不是静图）：镜头怎么动、人物怎么动、节奏如何，英文，禁止中文。',
 '',
 '=== 生图（硬约束） ===',
-'【场景状态】由系统判定并下发，你必须直接采用，不得自行推翻：',
-'· NSFW → triggerImage 必须 true，imagePrompt 必填；',
-'· 日常 → triggerImage 必须 false，imagePrompt 必须为空字符串。',
-'imagePrompt 用 Anima 两层：Hard Tags 一行 + 空行 + 2~3 句英文自然语言，禁止中文。',
-'⚠️ 人数标签必须与画面动作一致（实测踩过：接吻场景写 1girl，模型画出两个互不相干的人）：',
-'  · 画面只有一个人（自慰、独处、单人特写）→ 1girl 或 1boy；',
-'  · 两人有肢体互动（接吻、拥抱、性交、压制）→ 2girls / 1boy, 1girl / 2boys；',
-'  · 三人及以上 → 3girls / multiple_girls 等。',
-'  · 出现 kiss / hug / close_contact / from_behind / sex 等双人动作时，绝不能只写 1girl。',
+'【场景状态】由系统下发，直接采用：',
+'· NSFW → triggerImage:true，imagePrompt 必填；',
+'· 日常 → triggerImage:false，imagePrompt 留空。',
+'imagePrompt 用 Anima 两层：Hard Tags 一行 + 空行 + 2~3 句英文自然语言。',
+'人数标签必须与画面动作一致：',
+'  · 单人在场 → 1girl 或 1boy；',
+'  · 两人有肢体互动（kiss / hug / sex / 压制）→ 2girls 或 1boy, 1girl 或 2boys；',
+'  · 三人及以上 → 3girls / multiple_girls。',
 ].join('\n');
 
 /**
@@ -151,31 +159,41 @@ function detectSceneState(narrativeText, nsfwHold) {
 }
 
 // ── 人数标签一致性校验 ──────────────────────────────────────────────────────
-// 实测踩过：接吻场景的 imagePrompt 写 1girl，模型画出两个互不相干的人。
-// 双人动作 + 1girl 是语义矛盾，必须在代码层面兜底修正（提示词只能劝，不能保证）。
+// 历史做法（已废弃）：检测到 kiss/hug 等词就把 1girl 强改成 2girls。
+// 问题：双人动作词不等于画面里真有两个人 —— 「她吻着空气回忆他」「抱紧自己的手臂」
+// 都会触发改写，反而凭空多造一个角色，正是「图里出现额外角色」的来源之一。
+// 现在改为**只校验、不改写**：画面里究竟有几个人由子代理按剧情正文判断，
+// 代码只在标签与动作明显矛盾时打告警，留痕供排查。
 const DUO_ACTION_RE = /(kiss|kissing|hug|hugging|embrace|close_contact|from_behind|sex|intercourse|missionary|cowgirl|penetrat|两个|两人|二人|对吻|拥抱|相拥|交缠)/i;
+const SINGLE_COUNT_RE = /(^|[,\s])(1girl|1boy|1futa|solo)([,\s]|$)/i;
+const MULTI_COUNT_RE = /\b(2girls|2boys|3girls|3boys|multiple_girls|multiple_boys)\b/i;
 
+/**
+ * 检查（但不修改）人数标签与画面动作是否自洽。返回可疑原因，自洽则返回空串。
+ * @param {string} prompt 最终提示词
+ * @returns {string} 告警文案；空串表示没有发现矛盾
+ */
+function checkParticipantCount(prompt) {
+  const s = String(prompt || '');
+  if (!s.trim()) return '';
+  const duo = DUO_ACTION_RE.test(s);
+  const single = SINGLE_COUNT_RE.test(s);
+  const multi = MULTI_COUNT_RE.test(s);
+  if (duo && single && !multi) {
+    return '画面描述了双人互动，但人数标签只有单人（1girl/1boy/solo）';
+  }
+  if (!duo && multi) {
+    return '人数标签是多人的，但画面里没有双人互动描写';
+  }
+  return '';
+}
+
+/** 兼容旧调用点：不再改写，原样返回。 */
 function fixParticipantCount(prompt) {
   const s = String(prompt || '');
   if (!s.trim()) return s;
-  if (!DUO_ACTION_RE.test(s)) return s;
-  // 已经是多人标签就不动；同时清理「1boy + 1girl」被重复升级成「2girls, 1boy」的情况
-  const hasMulti = /\b(2girls|2boys|3girls|3boys|multiple_girls|multiple_boys)\b/i.test(s);
-  if (hasMulti) {
-    // 修掉「2girls, 1boy」这种三人写法：1girl+1boy 的双人场景应保持两人
-    if (/\b2girls\b/i.test(s) && /\b1boy\b/i.test(s)) {
-      return s.replace(/\b2girls\b/i, '1girl');
-    }
-    return s;
-  }
-  // 单人标签 + 双人动作 → 升级为双人
-  if (/\b1girl\b/i.test(s)) {
-    return s.replace(/\b1girl\b/i, '2girls');
-  }
-  if (/\b1boy\b/i.test(s)) {
-    // 1boy + 双人动作 → 需要第二个人；保守起见补 1girl
-    return s.replace(/\b1boy\b/i, '1boy, 1girl');
-  }
+  const warn = checkParticipantCount(s);
+  if (warn) console.warn('[ImagePrompt] 人数标签可疑（不改写）:', warn);
   return s;
 }
 
@@ -289,11 +307,79 @@ function normalizeWorldStatePatch(raw) {
  * 从子代理 JSON 组装成与管家**同构**的对象。
  * 下游 33 处 butlerResult.* 消费点依赖这个形状，字段名必须一一对应。
  */
+/**
+ * 把模型给出的 actions 统一成字符串数组。
+ *
+ * 实测背景（2026-12-02）：子代理/主AI 都可能输出 {text:"选项【85%】"} 这种对象形态，
+ * 而下游只认字符串。旧实现 filter(Boolean).map(String) 会产生 "[object Object]"，
+ * 表现为「行动选项显示成一堆 [object Object]」或直接消失。
+ */
+function normalizeActions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (item == null) continue;
+    let s = '';
+    if (typeof item === 'string') s = item;
+    else if (typeof item === 'object') s = String(item.text || item.content || item.label || item.value || '');
+    else s = String(item);
+    const clean = normalizeActionText(s);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * 把单条行动选项规范成「内容【成功率 N%】」。
+ *
+ * 实测背景（2026-12-02 五轮实测）：同一个模型在不同轮次会给出各种包裹形态 ——
+ *   「内容【成功率 90%】」  /  - 内容【成功率 90%】  /  1. 内容【成功率 90%】
+ * 这些如果原样落库，前端渲染出来的选项会带着引号/书名号，样式与其他轮不一致。
+ * 这里统一剥掉外层包裹符与前置序号，只保留文案本体（含成功率）。
+ */
+function normalizeActionText(input) {
+  let s = String(input || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!s) return '';
+  // 只取第一行：模型偶尔把备注换行跟进来
+  s = s.split('\n')[0].trim();
+  // 剥掉前置序号：--1、 / --1. / -1、 / 1、 / 1. / ①
+  s = s.replace(/^\s*(?:-{1,2}\s*)?\d+\s*[、.．)）]\s*/, '');
+  s = s.replace(/^\s*[-*·•]\s+/, '');
+  // 剥掉成对的包裹符（书名号 / 双引号 / 单引号 / 直角引号），最多剥两层
+  const wrapPairs = [['「', '」'], ['『', '』'], ['“', '”'], ['"', '"'], ['\'', '\''], ['（', '）'], ['(', ')'], ['【', '】']];
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = false;
+    for (const [l, r] of wrapPairs) {
+      // 【】整段包裹很可能是成功率被误包，只在首尾且内部还有内容时剥
+      if (s.length > l.length + r.length + 1 && s.startsWith(l) && s.endsWith(r)) {
+        // 若内层仍是「内容【N%】」形态，保留成功率标记：剥掉外层后重建
+        const inner = s.slice(l.length, s.length - r.length).trim();
+        if (inner) { s = inner; changed = true; }
+      }
+    }
+    if (!changed) break;
+  }
+  // 成功率标记统一成【成功率 N%】：兼容 (90%) / （90%） / [90%] / 【90%】
+  s = s.replace(/[（(\[【]\s*成功率\s*[:：]?\s*(\d{1,3})\s*%?\s*[）)\]】]/g, '【成功率 $1%】');
+  s = s.replace(/[（(\[【]\s*(\d{1,3})\s*%\s*[）)\]】]/g, '【成功率 $1%】');
+  // 钳制到契约允许的 5-95：实测模型会写 0% / 120% 这类越界值，直接显示会让玩家困惑
+  s = s.replace(/【成功率\s*(\d{1,3})\s*%】/g, (m, n) => {
+    const parsed = parseInt(n, 10);
+    const v = Math.max(5, Math.min(95, Number.isNaN(parsed) ? 50 : parsed));
+    return '【成功率 ' + v + '%】';
+  });
+  // 去掉残留的重复空格与句末多余标点
+  s = s.replace(/\s{2,}/g, ' ').replace(/[，,、;；]+$/, '').trim();
+  return s;
+}
 function buildButlerResult(agentJson, opts) {
   const o = opts || {};
   const j = agentJson || {};
   const mood = String(j.mood || '').trim().toLowerCase();
-  const actions = Array.isArray(j.actions) ? j.actions.filter(Boolean).map(String) : [];
+  // ⚠️ 实测：模型常把 actions 写成 [{"text":"…【85%】"}] 而不是字符串数组。
+  //   直接 map(String) 会得到 "[object Object]"，前端看到的就是坏选项。
+  //   这里统一抽成字符串：对象取 text/content/label，其余可序列化的降级成 JSON。
+  const actions = normalizeActions(j.actions);
   const summarize = String(j.summarize || '').trim();
   const status = (j.status && typeof j.status === 'object' && !Array.isArray(j.status)) ? j.status : {};
   const portrait = normalizePortrait(j.portrait);
@@ -318,11 +404,16 @@ function buildButlerResult(agentJson, opts) {
   return {
     mood: mood || 'nomal',
     actions,
+    // 子代理判定的画面参与者（名字数组）；代码据此决定 CG 人数，不再靠正文猜。
+    participants: Array.isArray(j.participants) ? j.participants.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()) : [],
     summarize,
     status,
     portrait: portrait || null,
     worldStatePatch: normalizeWorldStatePatch(j.worldStatePatch),
-    triggerImage: triggerImage && !!imagePrompt,
+    // ⚠️ 新架构：主 AI 只负责「要不要出图」（triggerImage），画面提示词由子代理补。
+    //    旧逻辑 triggerImage && !!imagePrompt 会让主 AI 的 true 被强制降级成 false，
+    //    因此这里只要 triggerImage 为真就保留，imagePrompt 留空待子代理填充。
+    triggerImage: !!triggerImage,
     imagePrompt,
     // 以下字段新方案不产出，但下游会读 —— 显式给安全默认值，避免 undefined 语义
     debutImagePrompt,
@@ -435,7 +526,7 @@ const FILE_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          content: { type: 'string', description: '本轮完整剧情正文（纯叙事）' },
+          content: { type: 'string', description: '本轮完整剧情正文（纯叙事，不要写标题/选项/状态栏）' },
         },
         required: ['content'],
       },
@@ -467,10 +558,35 @@ const FILE_TOOLS = [
     type: 'function',
     function: {
       name: 'finish_turn',
-      description: '本轮剧情写完后调用，声明结束。调用后框架接手做格式处理。',
-      parameters: { type: 'object', properties: {} },
+      description: '本轮剧情写完后调用，声明结束，并给出本轮的氛围、行动选项与摘要。',
+      parameters: {
+        type: 'object',
+        properties: {
+          mood: {
+            type: 'string',
+            enum: ['battle', 'blue', 'ceremony', 'relaxed', 'nomal', 'suspense'],
+            description: '本轮氛围：battle 战斗 / blue 忧郁 / ceremony 仪式 / relaxed 轻松 / nomal 日常 / suspense 悬疑（拼写是 nomal，不是 normal）',
+          },
+          actions: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '2-4 个玩家可以选的做法，由玩家的决定推动剧情。每项格式：行动内容【成功率 N%】，N 为 5-95 整数，至少一项 >=80%。玩家亲自行动、说话、指挥同伴、选择不出手都算合格；但不合格的是 NPC 自己发起的行为（如「她主动握住玩家的手」），那是剧情不是选项。',
+          },
+          summarize: { type: 'string', description: '一行摘要：时间 | 地点 | 人物 | 当前事件，提炼关键事件而非照搬首句' },
+          status: {
+            type: 'object',
+            description: '本轮状态信息（地点/时间/关系变化等），正文没提到就传空对象 {}',
+          },
+          triggerImage: { type: 'boolean', description: '本轮是否值得配一张 CG。日常对话一般 false，戏剧性场面或亲密场景 true' },
+          worldStatePatch: {
+            type: 'array',
+            description: '世界状态增量（RFC 6902 JSON Patch）。仅在输入给出【当前状态变量】时填写，否则必须为 []',
+          },
+        },
+        required: ['mood', 'actions', 'summarize'],
+      },
     },
   },
 ];
 
-module.exports = { SECTION, NARRATIVE_DIRECTIVE, MERGED_AGENT_SYS, FILE_TOOLS, parseToolCallArguments, detectSceneState, buildButlerResult, normalizeWorldStatePatch, buildStoryAgentInput, isGenericName, fixParticipantCount };
+module.exports = { SECTION, NARRATIVE_DIRECTIVE, MERGED_AGENT_SYS, FILE_TOOLS, parseToolCallArguments, detectSceneState, buildButlerResult, normalizeWorldStatePatch, buildStoryAgentInput, isGenericName, fixParticipantCount, checkParticipantCount, normalizeActions, normalizeActionText };

@@ -48,7 +48,15 @@ function startFakeModel() {
       const hasToolResult = Array.isArray(body.messages) && body.messages.some(m => m.role === 'tool');
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       if (hasTools && hasToolResult) {
-        sendSse(res, { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_finish_1', type: 'function', function: { name: 'finish_turn', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }, true);
+        const finishArgs = JSON.stringify({
+          mood: 'relaxed',
+          actions: ['跟上去【成功率 90%】', '询问钥匙【成功率 70%】'],
+          summarize: '清晨 | 学校走廊 | 藤原幸子 | 交付钥匙',
+          status: {},
+          triggerImage: false,
+          worldStatePatch: sys.includes('【当前状态变量】') ? [{ op: 'replace', path: '/信任', value: 2 }] : [],
+        });
+        sendSse(res, { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_finish_1', type: 'function', function: { name: 'finish_turn', arguments: finishArgs } }] }, finish_reason: 'tool_calls' }] }, true);
       } else if (hasTools) {
         const story = '### portrait\n藤原幸子：黑色长发，神情冷淡。\n\n<dream_plot><dream_body>海风穿过走廊。\n\n藤原幸子：『{{user}}，跟我来。』\n\n她把钥匙放在窗台上。\n\n{{setvar::test::x}}</dream_body><dream_after_format>必须丢弃的状态栏</dream_after_format></dream_plot>';
         const args = JSON.stringify({ content: story });
@@ -206,17 +214,15 @@ test('写文件新链端到端：双入口、预设防护、MVU、记忆、重�
     assert.equal(frameworkContract.includes('### mood'), false);
     assert.equal(frameworkContract.includes('### story'), false);
     assert.equal(frameworkContract.includes('### actions'), false);
-    const stateInput = fake.calls.filter(c => !(c.tools || []).length).some(c => c.messages.some(m => String(m.content).includes('【当前状态变量】')));
-    assert.equal(stateInput, true);
+    // 新架构：世界状态变量下发给【主 AI】（worldStatePatch 由主 AI 负责），不再是子代理。
+    const stateInput = fake.calls
+      .filter(c => Array.isArray(c.tools) && c.tools.length)
+      .some(c => c.messages.some(m => String(m.content).includes('【当前状态变量】')));
+    assert.equal(stateInput, true, '主AI应收到当前状态变量');
 
-    // 剧情子代理的预设只能提供采样参数，不能污染子代理 system。
-    const agentRequest = fake.calls.find(c => !(c.tools || []).length && c.messages.some(m => String(m.content).includes('【场景状态】')));
-    assert.ok(agentRequest, 'missing story-agent request');
-    assert.equal(agentRequest.messages[0].content, brainSplit.MERGED_AGENT_SYS);
-    assert.equal(agentRequest.messages[0].content.includes('恶意'), false);
-    assert.equal(agentRequest.messages[0].content.includes('### mood'), false);
-    const agentPresetNote = fake.calls.filter(c => !(c.tools || []).length).map(c => c.messages[0].content).join('\n');
-    assert.equal(agentPresetNote.includes('旧格式注入'), false);
+    // 本轮 triggerImage=false，子代理应被完全跳过（新架构的核心优化点）。
+    const agentCalls = fake.calls.filter(c => !(c.tools || []).length);
+    assert.equal(agentCalls.length, 0, '无需出图时不应调用剧情子代理，实际收到 ' + agentCalls.length + ' 次');
 
     // 第2轮状态补丁保持 /信任=2；重生成应先恢复快照，再应用同一补丁。
     const dbState2 = new Database(path.join(DATA, 'server/db/data.db'), { readonly: true });
