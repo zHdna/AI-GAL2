@@ -393,6 +393,7 @@ function normalizeName(s) {
 // Simple Levenshtein distance (for short CJK-name fuzzy matching)
 const { namesEquivalent, normCard, levenshtein, isActionLikeText } = require('../nameMatch');
 
+
 // ============ Proxy Support ============
 /**
  * Get proxy configuration from app_settings
@@ -763,7 +764,15 @@ function buildPortraitPromptNatural(re) {
   // anchor strongly biases Qwen-Image / SDXL pipelines toward ONE subject.
   // 单人锚点只保留 solo：实测堆叠 a single character / only one person / no other characters
   // 反而干扰模型（否定词越多，画面元素越容易失控），solo 一个标签已足够。
-  return 'A portrait of ' + parts.join(', ') + ', solo';
+  // ⚡ 固定句式（2026-12-02 优化）：不再交给 LLM 润色，直接用代码把标签填进模板。
+  //    组成：主体（年龄+种族+性别） + 发型 + 瞳色 + 身材 + 服装 + 半身取景。
+  //    头像永远是「单人半身正面」，所以取景与单人锚点是常量，不需要模型判断。
+  const subject = parts.shift() || 'a person';
+  const details = parts.filter(Boolean);
+  let sentence = 'A half-body waist-up portrait of ' + subject;
+  if (details.length) sentence += ', ' + details.join(', ');
+  sentence += '. Facing the viewer, centred in the frame, plain neutral background, soft even lighting, upper body and face clearly readable.';
+  return sentence;
 }
 
 /**
@@ -1591,6 +1600,7 @@ module.exports = (db) => {
       conversation_id, content, fullText, replacedContent, conv, character, provider, presetProvider,
       apiContent, wbInjected, phiInjected, judgement, reasoningText,
       tokenStats, cumulativeTotal, rollViolation, rollRetryUsed, sseRes = null,
+      rosterUpserts = null,   // 主 AI 通过 update_roster 登记的首次登场角色
     } = input;
 
     // 主 AI 已通过工具写入 story 文件；这里先落一条可渲染的 assistant，
@@ -1667,12 +1677,20 @@ module.exports = (db) => {
     const rosterLines = [];
     for (const [name, entry] of Object.entries(fileRoster || {})) {
       const av = entry && entry.avatar;
-      const hasAvatar = !!(av && av !== 'pending' && av !== 'failed' && fs.existsSync(path.join(savePath, 'images', av)));
+      // ⚠️ NPCF 是安全网登记的**占位**标记（硬编码外观、无真实头像），
+      //    必须当作「无头像」告诉子代理，否则模型看到 (已有头像) 就不会再输出 portrait，
+      //    表现为「头像永远不生成」或「生出一张与角色设定无关的图」。
+      const hasAvatar = !!(av && av !== 'pending' && av !== 'failed'
+        && av !== NPC_PLACEHOLDER_AVATAR
+        && fs.existsSync(path.join(savePath, 'images', av)));
       const brief = {};
       for (const key of ['种族性别', '发色', '发长', '瞳色', '上衣', '下装', '年龄']) {
         if (entry && entry[key]) brief[key] = entry[key];
       }
-      rosterLines.push(name + (hasAvatar ? '(已有头像)' : '(无头像)') + '：' + JSON.stringify(brief));
+      // 体貌为空的条目要显式告诉子代理「待补全」，否则它以为这个角色已经建好档了。
+      const lacksAppearance = !entry || !entry['种族性别'];
+      const status = lacksAppearance ? '(缺体貌·待补全)' : (hasAvatar ? '(已有头像)' : '(无头像)');
+      rosterLines.push(name + status + '：' + JSON.stringify(brief));
     }
     const rosterText = rosterLines.join('\n');
 
@@ -1842,7 +1860,10 @@ module.exports = (db) => {
     };
 
     const requestPortrait = (entry) => {
-      if (!canGenerateImages || !entry || !entry.name) return;
+      // 诊断日志：头像链路此前完全静默，失败时无从判断是「没请求」还是「请求失败」
+      if (!canGenerateImages) { console.warn('[Portrait] 跳过 ' + (entry && entry.name) + '：canGenerateImages=false'); return; }
+      if (!entry || !entry.name) { console.warn('[Portrait] 跳过：entry 为空或无 name'); return; }
+      console.log('[Portrait] 开始构造提示词:', entry.name, '| genMode=' + imageMode);
       try {
         const p = entry;
         const enName = resolveEnglishName(p);
@@ -1850,12 +1871,13 @@ module.exports = (db) => {
         if (isAnimaHybridGenMode(imageMode)) {
           prompt = composeAnimaHybrid(buildPortraitHardTags(p, enName), buildPortraitPromptNatural(p));
         } else if (isPureNaturalGenMode(imageMode)) {
-          const base = normalizeImageTags(buildPortraitPrompt(p, getPortraitQualityPrefix(db)), p);
-          const tags = enName && enName !== p.name ? (base ? base + ', ' + enName : enName) : base;
-          const caption = buildPortraitPromptNatural(p);
-          callPainterProsePass(resolvePainterProvider(), { tags, caption, kind: 'portrait', name: p.name })
-            .then(prose => sendPortraitPrompt(prose || caption, entry))
-            .catch(() => sendPortraitPrompt(caption, entry));
+          // ⚡ 头像不做 LLM 改写（2026-12-02 优化）：
+          //    旧实现先 callPainterProsePass 把标签包润色成散文，实测这一趟要 ~7 秒，
+          //    而且经常返回空串（模型把标签原样吐回来被判定为失败），最后一无所获。
+          //    头像固定是「半身、正面、单人」的简单构图，代码用固定句式把标签填进去已经足够，
+          //    省掉一次往返，直接提交生图。
+          const caption = buildPortraitPromptNatural(p) || buildPortraitPrompt(p, getPortraitQualityPrefix(db));
+          sendPortraitPrompt(caption, entry);
           portraitTriggered = true;
           return;
         } else {
@@ -1868,8 +1890,13 @@ module.exports = (db) => {
       }
     };
 
+    let _portraitCallSite = '';
     const sendPortraitPrompt = (prompt, entry) => {
-      if (!prompt || !entry || !entry.name) return;
+      if (!prompt || !entry || !entry.name) {
+        console.warn('[Portrait] 提示词为空，未发送:', (entry && entry.name) || '(无名)', '| prompt 长度=' + String(prompt || '').length);
+        return;
+      }
+      console.log('[Portrait] 提交生图:', entry.name, '| 提示词 ' + prompt.length + ' 字 | HEAD:', String(prompt).slice(0, 120));
       fetch(selfBaseUrl() + '/api/images/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'portrait', prompt, character_name: entry.name, conversation_id, portrait: entry }),
@@ -1878,8 +1905,21 @@ module.exports = (db) => {
       }).catch(err => console.error('[StoryAgent] Portrait trigger failed:', err.message));
     };
 
-    // 处理子代理给出的 portrait。名册登记与登场 CG 在同一处绑定。
-    const rawPortraits = butlerResult.portrait ? (Array.isArray(butlerResult.portrait) ? butlerResult.portrait : [butlerResult.portrait]) : [];
+    // 名册来源（2026-12-02 架构调整）：
+    //   · 主 AI 通过 update_roster 登记的首次登场角色 —— **唯一权威来源**；
+    //   · 子代理的 portrait 只作为兼容兜底（正常应为 null）。
+    // 主 AI 读过完整正文，登记的外貌与剧情一致；子代理拿不到这些细节。
+    const rawPortraits = [];
+    if (rosterUpserts && typeof rosterUpserts === 'object') {
+      for (const [nm, entry] of Object.entries(rosterUpserts)) {
+        if (entry && entry.name) rawPortraits.push(entry);
+      }
+      if (rawPortraits.length) console.log('[StoryAgent] 主 AI 登记角色:', rawPortraits.map(x => x.name).join('、'));
+    }
+    if (butlerResult.portrait) {
+      const extra = Array.isArray(butlerResult.portrait) ? butlerResult.portrait : [butlerResult.portrait];
+      for (const x of extra) if (x && x.name && !rawPortraits.some(y => y.name === x.name)) rawPortraits.push(x);
+    }
     for (const p of rawPortraits) {
       if (!p || !p.name || brainSplit.isGenericName(p.name) || isActionLikeText(p.name)) continue;
       if ((userName && namesEquivalent(p.name, userName)) || (cardName && namesEquivalent(p.name, cardName))) continue;
@@ -1918,9 +1958,12 @@ module.exports = (db) => {
             });
           } catch (err) { console.error('[Image] Debut CG failed:', err.message); }
         }
-        const pendingStarted = Date.parse(entry.generated_at || '');
-        const pendingFresh = entry.avatar === 'pending' && pendingStarted && (Date.now() - pendingStarted) <= PENDING_STALE_MS;
-        if (canGenerateImages && !reusedFromMaster && !hadRealAvatar && entry.avatar !== 'failed' && !pendingFresh) {
+        // ⚠️ 这里不能再做 pendingFresh 判断（2026-12-02 修复）：
+        //    buildRosterEntry() 一创建就写 avatar='pending' + generated_at=now，
+        //    于是 pendingFresh 恒为 true、条件恒不成立 —— 头像请求永远发不出去。
+        //    pending 防护是针对「别的流程已经在生图」的场景，而这里刚建条目，
+        //    唯一的生图者就是下面这行 requestPortrait 自己。
+        if (canGenerateImages && !reusedFromMaster && !hadRealAvatar && entry.avatar !== 'failed') {
           requestPortrait(entry);
         }
       }
@@ -1942,19 +1985,27 @@ module.exports = (db) => {
     }
 
     // 安全网补登记漏掉的说话人；它同样走「名册登记即登场 CG」规则。
-    try { registerMissingSpeakers(conversation_id, finalText, portraitList, butlerResult); }
-    catch (err) { console.error('[StoryAgent] Safety-net registration failed:', err.message); }
+    // ⚠️ 安全网登记已停用（2026-12-02 架构调整）：
+    //    名册唯一来源改为主 AI 的 update_roster 工具。
+    //    旧安全网靠正则扫对白猜说话人，实测会把「「游骑兵」战斗机」这种飞船名、
+    //    以及没有体貌数据的角色也登记进名册，导致凭空冒出头像位、且属性全空。
+    //    主 AI 读过完整正文，比正则更清楚谁真正登场、长什么样。
 
     // 名册补图：只处理已在名册、仍无真实头像的角色。
     if (canGenerateImages && savePath) {
       try {
         fileRoster = JSON.parse(fs.readFileSync(safeSavePath(savePath, ROSTER_FILE), 'utf8'));
+        console.log('[DBG-BACKFILL] 补图循环开始 | 名册条目:', Object.keys(fileRoster).join(', '),
+          '| processedNames:', [...processedNames].join(', '));
         for (const [name, entry] of Object.entries(fileRoster)) {
           if (!entry || processedNames.has(name) || name === userName || name === personaName) continue;
           if (cardName && namesEquivalent(name, cardName)) continue;
           if (isActionLikeText(name) || brainSplit.isGenericName(name)) continue;
           const av = entry.avatar ? String(entry.avatar) : '';
-          if (savePaths.hasRealAvatar(av) || av === 'failed' || av === NPC_PLACEHOLDER_AVATAR) continue;
+          // ⚠️ 不能因为 avatar === NPCF 就跳过：NPCF 是安全网登记的**占位**标记
+          //    （外观是硬编码的黑长直），它恰恰说明「这个角色还没有真实头像」，
+          //    正是最该补图的一类。旧写法直接 continue，导致头像永远生不出来。
+          if (savePaths.hasRealAvatar(av) || av === 'failed') continue;
           if (av === 'pending') {
             const started = Date.parse(entry.generated_at || '');
             if (started && (Date.now() - started) <= PENDING_STALE_MS) continue;
@@ -2173,6 +2224,7 @@ module.exports = (db) => {
       let rollViolation = null;
       const maxAttempts = 2;
       let lastTurnFields = null; // finish_turn 字段需要跨 try 块传递给 finalizeStoryTurn
+      let lastRosterUpserts = null; // update_roster 登记的角色，同样跨 try 块传递
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           const saveRow = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(conversation_id);
@@ -2186,6 +2238,7 @@ module.exports = (db) => {
           response = fileRun.text;
           reasoningText = fileRun.reasoning || '';
           lastTurnFields = fileRun.turnFields || null;
+          lastRosterUpserts = fileRun.rosterUpserts || null;
           if (!response.trim()) throw new Error('模型没有往剧情文件写入任何内容（工具调用失败或模型未响应）');
 
           if (rollEnabled && judgement && !rollRetryUsed) {
@@ -2222,6 +2275,7 @@ module.exports = (db) => {
         apiContent, wbInjected, phiInjected, judgement, reasoningText,
         tokenStats, cumulativeTotal, rollViolation, rollRetryUsed, mvuWorldState: variableResult.mvuWorldState, sseRes: null,
         turnFields: lastTurnFields,
+        rosterUpserts: lastRosterUpserts,
       });
 
       if (rosterKeeperTask) {
@@ -2664,6 +2718,7 @@ module.exports = (db) => {
       try {
       const MAX_MAIN_AI_RETRIES = 2;  // 1 original + 1 retry
       let lastTurnFields = null; // finish_turn 字段需要跨 try 块传递给 finalizeStoryTurn
+      let lastRosterUpserts = null; // update_roster 登记的角色，同样跨 try 块传递
       for (let attempt = 1; attempt <= MAX_MAIN_AI_RETRIES; attempt++) {
         try {
           // 唯一生成方式：工具写文件。网络错误由外层重试；Roll 违背在下方驳回重写。
@@ -2686,6 +2741,7 @@ module.exports = (db) => {
           fullText = fileRun.text;
           reasoningText = fileRun.reasoning || '';
           lastTurnFields = fileRun.turnFields || null;
+          lastRosterUpserts = fileRun.rosterUpserts || null;
           console.log('[StoryFile] 剧情文件就绪:', brainStore.storyName(curRound),
             '|', fullText.length, '字 | 步数', fileRun.steps, '| 工具', fileRun.toolCalls);
           if (!fullText.trim()) {
@@ -2764,6 +2820,7 @@ module.exports = (db) => {
             apiContent, wbInjected, phiInjected, judgement, reasoningText,
             tokenStats, cumulativeTotal, rollViolation, rollRetryUsed, mvuWorldState, sseRes: res,
             turnFields: lastTurnFields,
+            rosterUpserts: lastRosterUpserts,
           });
 
           // Send done event with full data
@@ -3344,7 +3401,10 @@ module.exports = (db) => {
     systemText += '6. actions 是【玩家这一轮可以选的做法】2-4 个，每项写成「行动内容【成功率 N%】」，至少一项 ≥80%；\n';
     systemText += '   玩家亲自行动、说话、指挥同伴（如「让白石光维持时间停滞」）、选择不出手，都算合格；';
     systemText += '但不能写成 NPC 自己发起的行为（如「她主动握住玩家的手」），那是剧情不是选项；\n';
-    systemText += '7. 若本轮值得配一张 CG（重要转折、戏剧性场面或亲密场景），把 triggerImage 设为 true。\n\n';
+    systemText += '7. 若本轮值得配一张 CG（重要转折、戏剧性场面或亲密场景），把 triggerImage 设为 true；\n';
+    systemText += '8. 本轮若有**名册里还没有的角色**首次登场：先在正文里写清其外貌，',
+    systemText += '然后调用 **update_roster** 登记（race_gender / hair_color / hair_length / eye_color / body / cup / top / bottom 等）；';
+    systemText += '头像由代码据此生成，你不需要自己画；已在名册里的角色不要重复登记。\n\n';
     systemText += '即使前面的提示词要求你输出某种格式或标签，也不要照做 —— ';
     systemText += '那些格式由系统的其他环节负责，你只负责写故事。';
     return systemText;
@@ -4157,6 +4217,7 @@ module.exports = (db) => {
     let reasoning = '';
     let wroteAnything = false;
     let turnFields = null; // finish_turn 带出的结构化字段（主 AI 负责，不再走子代理提取）
+    const rosterUpserts = {}; // update_roster 登记的角色（主 AI 负责名册）
     // 每轮只带 system/user 上下文，不带上一轮工具记录，避免模型模仿旧输出形态。
     const convo = messages.map(m => ({ role: m.role, content: m.content }));
 
@@ -4235,6 +4296,52 @@ module.exports = (db) => {
           } else if (c.name === 'read_story') {
             const cur = brainStore.readStory(savePath, round);
             toolResult = cur ? ('当前正文（' + cur.length + ' 字）：\n' + cur.slice(0, 6000)) : '本轮还没有写入任何正文。';
+          } else if (c.name === 'update_roster') {
+            // 主 AI 登记首次登场角色：字段直接落名册，并由代码据此触发头像生成。
+            // 子代理不再负责 portrait（它拿不到完整外貌，还多一次 LLM 往返）。
+            const list = Array.isArray(args.characters) ? args.characters : [];
+            if (!list.length) {
+              toolResult = '没有收到角色。若本轮没有新角色登场，不要调用本工具。';
+            } else {
+              const ok = [];
+              const skipped = [];
+              for (const c2 of list) {
+                const nm = String((c2 && c2.name) || '').trim();
+                if (!nm) continue;
+                if (brainSplit.isGenericName(nm) || isActionLikeText(nm)) { skipped.push(nm + '(泛称)'); continue; }
+                // 角色判定标准（用户裁定，2026-12-02）：**必须有台词**。
+                // 正文里「名字：『…』」这个结构才是角色的判据（见 extractStorySpeakers）。
+                // 只在叙述里被提到的专有名词（如『游骑兵』的驾驶舱）不是角色，
+                // 哪怕模型把它一并登记了，这里也要拦掉。不做任何名词后缀的猜测。
+                const speakersInStory = new Set(extractStorySpeakers(brainStore.readStory(savePath, round)));
+                if (!speakersInStory.has(nm)) { skipped.push(nm + '(无台词)'); continue; }
+                const entry = {
+                  name: nm,
+                  english_name: String(c2.english_name || '').trim(),
+                  '种族性别': String(c2.race_gender || 'human_girl').trim(),
+                  '年龄': String(c2.age || '').trim(),
+                  '发色': String(c2.hair_color || '').trim(),
+                  '发长': String(c2.hair_length || '').trim(),
+                  '发型': String(c2.hair_style || '').trim(),
+                  '刘海': String(c2.bangs || '').trim(),
+                  '瞳色': String(c2.eye_color || '').trim(),
+                  '身高': String(c2.height || '').trim(),
+                  '身材': String(c2.body || '').trim(),
+                  '罩杯': String(c2.cup || '').trim(),
+                  '上衣': String(c2.top || '').trim(),
+                  '下装': String(c2.bottom || '').trim(),
+                  '简要介绍': String(c2.description || '').trim(),
+                };
+                rosterUpserts[nm] = entry;
+                ok.push(nm);
+              }
+              console.log('[StoryFile] update_roster 登记:', ok.join(', ') || '(无)',
+                skipped.length ? ('| 跳过: ' + skipped.join(', ')) : '');
+              toolResult = ok.length
+                ? ('已登记角色：' + ok.join('、') + '。头像将在本轮结束时生成。'
+                   + (skipped.length ? (' 跳过：' + skipped.join('、')) : ''))
+                : '没有登记任何角色（可能都是泛称）。';
+            }
           } else if (c.name === 'finish_turn') {
             finished = true;
             // 主 AI 在收尾工具里一次性给出本轮结构化字段（取代原剧情子代理的提取职责）。
@@ -4263,7 +4370,7 @@ module.exports = (db) => {
 
     const text = brainStore.readStory(savePath, round);
     console.log('[StoryFile] 完成 | 步数:', steps, '| 工具调用:', toolCalls, '| 正文:', text.length, '字');
-    return { text, steps, toolCalls, reasoning, aborted: isAborted(), turnFields };
+    return { text, steps, toolCalls, reasoning, aborted: isAborted(), turnFields, rosterUpserts };
   }
 
   function parseMergedAgentJson(raw) {
@@ -5524,14 +5631,16 @@ if (isPureNaturalGenMode(cgGenMode)) {
         if (sp === userName || sp === personaName || (cardName && namesEquivalent(sp, cardName))) continue;
         if (isActionLikeText(sp)) continue; // B-class: drop action options / sentence fragments
         if (fileRoster[sp]) continue; // already in roster
+        // ⚠️ 不要写死体貌字段（历史缺陷，2026-12-02）：
+        //    旧实现给每个漏登记角色塞同一套 human_girl / 20_years_old / black_hair / casual，
+        //    于是所有角色长得一模一样，连男性角色也被标成 human_girl。
+        //    更糟的是它们带着 NPCF 占位头像，下一轮子代理看到「已有头像」就不再输出 portrait，
+        //    这套假数据被永久锁死。
+        //    现在只登记名字 + 待补全标记，真实体貌交给下一轮子代理按正文提取。
         fileRoster[sp] = {
           name: sp,
-          种族性别: 'human_girl', 年龄: '20_years_old',
-          发色: 'black_hair', 发长: 'long_hair', 发型: 'long_hair', 刘海: 'blunt_bangs',
-          瞳色: 'brown_eyes', 身高: 'medium_stature', 身材: 'slender', 罩杯: 'medium_breasts',
-          上衣: 'casual', 下装: 'pants',
-          性经验: '有', 贞操观: '中', 社交性: '中等', 智商: '聪慧', 道德: '中立',
-          简要介绍: '', avatar: NPC_PLACEHOLDER_AVATAR
+          avatar: '',
+          _needsPortrait: true,   // 提示子代理：这个角色缺体貌，请补全
         };
         added++;
         console.log('[StoryAgent] Safety-net: registered missing speaker (placeholder NPC avatar):', sp);

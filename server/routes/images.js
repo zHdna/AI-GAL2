@@ -1613,7 +1613,10 @@ const imageRoutes = (db) => {
           success = true;
         }
       } catch (e) { console.warn('[ImageGen-Recover] 失败分支回收异常：', e && e.message); }
-      // If portrait generation failed, reset 'pending' to '' so it can be retried next turn
+      // 头像失败后必须把名册从 'pending' 摘出来，否则：
+      //   chat.js 的 pendingFresh 保护（30 分钟）会一直认为「还在生成中」，
+      //   于是整段时间内**不会再请求**头像 —— 表现就是头像永远出不来。
+      // 写 'failed' 而不是空串：chat.js 对 'failed' 有专门分支，语义也更清楚。
       if (type === 'portrait' && character_name && conversation_id) {
         try {
           const save = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(conversation_id);
@@ -1622,9 +1625,9 @@ const imageRoutes = (db) => {
             if (fs.existsSync(rp)) {
               const r = JSON.parse(fs.readFileSync(rp, 'utf-8'));
               if (r[character_name] && r[character_name].avatar === 'pending') {
-                r[character_name].avatar = '';
+                r[character_name].avatar = 'failed';
                 fs.writeFileSync(rp, JSON.stringify(r, null, 2), 'utf-8');
-                console.log('[ImageGen] Reset roster pending for:', character_name);
+                console.log('[ImageGen] 头像生成失败，名册标记为 failed（下轮可重试）:', character_name);
               }
             }
           }

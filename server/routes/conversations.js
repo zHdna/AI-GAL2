@@ -56,13 +56,10 @@ function extractCharacterNamesFromFirstMessage(text) {
     }
   }
 
-  // Pattern 3: 「name」 mentioned as character introduction
-  const bracketMatches = text.matchAll(/「([\u4e00-\u9fff\u3400-\u4dbf][\w\u4e00-\u9fff\u3400-\u4dbf·\-]{1,15})」/g);
-  for (const m of bracketMatches) {
-    if (m[1] && !pronouns.has(m[1]) && !genericPatterns.test(m[1]) && !placePatterns.test(m[1])) {
-      names.add(m[1].trim());
-    }
-  }
+  // ⚠️ 已删除 Pattern 3（2026-12-02）：旧实现把开场白里所有「XXX」引号内的中文
+  //    都当成角色名。实测「「游骑兵」战斗机」这种飞船名因此被登记进名册，
+  //    再被补图循环生成一张毫无意义的头像，且该条目污染主名册、跨存档继承。
+  //    角色判定的唯一标准是**有台词**（「名字：『对白』」），见 Pattern 2。
 
   return [...names];
 }

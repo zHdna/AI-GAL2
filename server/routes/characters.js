@@ -11,7 +11,7 @@ const { isPathWithin } = require('../utils/pathGuard');
 const savePaths = require('../savePaths');
 
 // Avatar upload storage (writable data dir — 见 server/paths.js)
-const avatarDir = require('../paths').CHARACTER_AVATARS_DIR;
+const { CHARACTER_AVATARS_DIR: avatarDir, AVATARS_DIR } = require('../paths');
 fs.mkdirSync(avatarDir, { recursive: true });
 const avatarUpload = multer({
   storage: multer.diskStorage({
@@ -827,16 +827,56 @@ module.exports = (db) => {
     const count = db.prepare('DELETE FROM characters WHERE id = ?').run(req.params.id);
     if (!count.changes) return res.status(404).json({ error: 'Character not found' });
 
-    // Remove the master save folder (boundary-checked) so it isn't orphaned
-    if (gameDir && /^\/?game\d+$/.test(gameDir)) {
+    // ── 清理主存档目录（共享缓存）──────────────────────────────────────
+    // ⚠️ 加固（2026-12-02）：旧实现只要 game_dir 为空就整个跳过，
+    //    而 game_dir 是**懒分配**的 —— 角色卡导入后若还没触发过任何存档操作，
+    //    该字段就是空串，主目录里的 character_roster.json（共享名册缓存）与
+    //    images/（头像缓存）就会被永久遗留下来，下次重新导入同名卡时被继承。
+    //    现在改成：先按 game_dir 删，再按「目录名/角色卡名」兜底扫一遍。
+    const removedDirs = [];
+    const rmMaster = (dirName, why) => {
+      if (!dirName || !/^\/?game\d+$/.test(dirName)) return;
       try {
-        const masterPath = path.join(savePaths.SAVES_DIR, gameDir);
-        const resolved = path.resolve(masterPath);
-        if (isPathWithin(savePaths.SAVES_DIR, resolved)) {
-          fs.rmSync(resolved, { recursive: true, force: true });
+        const masterPath = path.resolve(savePaths.SAVES_DIR, dirName);
+        if (isPathWithin(savePaths.SAVES_DIR, masterPath) && fs.existsSync(masterPath)) {
+          fs.rmSync(masterPath, { recursive: true, force: true });
+          removedDirs.push(dirName);
+          console.log('[Characters] 已删除主存档目录 %s（%s）', dirName, why);
         }
-      } catch (e) { /* ignore */ }
-    }
+      } catch (e) {
+        console.error('[Characters] 删除主存档目录失败 %s: %s', dirName, e.message);
+      }
+    };
+    if (gameDir) rmMaster(gameDir, 'game_dir 指向');
+
+    // 角色卡自身的封面 / 头像文件（public/uploads 下以角色 id 命名）
+    try {
+      const cardId = req.params.id;
+      for (const dir of [AVATARS_DIR, avatarDir]) {
+        if (!dir || !fs.existsSync(dir)) continue;
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.includes(cardId)) continue;
+          try { fs.unlinkSync(path.join(dir, f)); console.log('[Characters] 已删除头像文件:', f); }
+          catch (e) { /* 单个文件失败不影响整体 */ }
+        }
+      }
+    } catch (e) { /* 目录不存在等情况忽略 */ }
+
+    // 兜底：扫 saves 下所有 gameNNNN，凡是其主名册记录的 game_dir 已无主的，
+    // 或子目录里残留该角色卡 conversation 痕迹的，一并清理。
+    try {
+      const dirs = fs.existsSync(savePaths.SAVES_DIR) ? fs.readdirSync(savePaths.SAVES_DIR) : [];
+      const ownedDirs = new Set(
+        db.prepare("SELECT game_dir FROM characters WHERE game_dir IS NOT NULL AND game_dir != ''").all()
+          .map(r => r.game_dir)
+      );
+      for (const d of dirs) {
+        if (!/^game\d+$/.test(d)) continue;
+        if (ownedDirs.has(d)) continue;           // 还有别的角色卡在用，别误删
+        if (removedDirs.includes(d)) continue;
+        rmMaster(d, '无主目录兜底');
+      }
+    } catch (e) { /* 扫描失败不影响删除结果 */ }
 
     res.json({ message: 'Character deleted' });
   });
