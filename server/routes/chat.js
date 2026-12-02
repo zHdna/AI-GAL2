@@ -355,10 +355,16 @@ function safeSavePath(savePath, ...segments) {
   return fullPath;
 }
 
-const PORT = process.env.PORT || 3210;
-// Self-fetch URL: always use loopback (server calling itself), NOT affected by LISTEN_HOST
+// Self-fetch URL: always use loopback (server calling itself), NOT affected by LISTEN_HOST.
+// ⚠️ 必须是**动态取值**（函数而非模块级常量）：index.js 的 listenOn() 在端口被占用时
+//    会自动避让到下一个端口，并把实际端口写回 process.env.PORT。
+//    若这里在加载时就固定成 3210，避让后所有自调用（/api/images/generate 等）
+//    都会打到空端口上 —— 症状是「日志显示已提交生图，存档里却一张图都没有」。
 const HOST = process.env.SELF_HOST || '127.0.0.1';
-const BASE_URL = `http://${HOST}:${PORT}`;
+function selfBaseUrl() {
+  const port = process.env.PORT || 3210;
+  return `http://${HOST}:${port}`;
+}
 
 // Sentinel stored in a roster entry's `avatar` field to mark a "placeholder NPC" —
 // assigned by the code-level safety net (registerMissingSpeakers) when the butler AI
@@ -1864,7 +1870,7 @@ module.exports = (db) => {
 
     const sendPortraitPrompt = (prompt, entry) => {
       if (!prompt || !entry || !entry.name) return;
-      fetch(BASE_URL + '/api/images/generate', {
+      fetch(selfBaseUrl() + '/api/images/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'portrait', prompt, character_name: entry.name, conversation_id, portrait: entry }),
       }).then(r => {
@@ -1990,7 +1996,7 @@ module.exports = (db) => {
         if (cgFinalPrompt && cgFinalPrompt.length > 20) {
           cgFiredThisTurn = true;
           try { db.prepare('UPDATE conversations SET nsfw_active = 1 WHERE id = ?').run(conversation_id); } catch (err) {}
-          fetch(BASE_URL + '/api/images/generate', {
+          fetch(selfBaseUrl() + '/api/images/generate', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ type: 'cg', prompt: cgFinalPrompt, character_name: character && character.name, conversation_id }),
           }).then(r => { if (!r.ok) console.error('[Image] CG HTTP', r.status); })
@@ -5640,7 +5646,7 @@ if (isPureNaturalGenMode(cgGenMode)) {
     // 形参刻意叫 prompt（遮蔽外层同名变量）：cg_test/test_debut_cg.js 的源码级断言
     // 逐字匹配 `type: 'cg', prompt, …` 这行接线，改名会让该回归失去意义。
     const sendDebutRequest = (prompt) => {
-      fetch(`${BASE_URL}/api/images/generate`, {
+      fetch(`${selfBaseUrl()}/api/images/generate`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'cg', prompt, character_name: name, conversation_id: o.conversation_id, debut_cg: true })
       }).then(r => {
@@ -5773,7 +5779,7 @@ if (isPureNaturalGenMode(cgGenMode)) {
       console.log('[VideoGen] 下发 → /api/images/generate-video | 条件="%s" | 提示词来源=%s | len=%d | HEAD: %s',
         v.trigger, source, prompt.length, prompt.slice(0, 120).replace(/\n/g, '\\n'));
 
-      const r = await fetch(`${BASE_URL}/api/images/generate-video`, {
+      const r = await fetch(`${selfBaseUrl()}/api/images/generate-video`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
@@ -5875,7 +5881,7 @@ if (isPureNaturalGenMode(cgGenMode)) {
       '| 人物标签:', (prompt.match(/\b\d+\+?\s*[ -_]?(girl|boy|futa)/gi) || 'NONE'),
       '| HEAD:', prompt.slice(0, 120).replace(/\n/g, '\\n'));
 
-    fetch(`${BASE_URL}/api/images/generate`, {
+    fetch(`${selfBaseUrl()}/api/images/generate`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'cg', prompt, character_name: 'scene', conversation_id, scene_only: true })
     }).then(r => {

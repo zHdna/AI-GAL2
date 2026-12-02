@@ -318,6 +318,12 @@ function listenOn(port, attempt) {
 
   _httpServer = server;   // 退出处理器要用它来掐断连接
   server.on('listening', () => {
+    // ⚠️ 关键：把**实际监听端口**回写到 process.env.PORT。
+    //    routes/chat.js 里的 BASE_URL = `http://${HOST}:${process.env.PORT || 3210}` 用来做自调用
+    //    （/api/images/generate、生图、视频等），它是在模块加载时求值的。
+    //    端口被占用自动避让后，若不同步这个值，自调用会打到**旧的空端口**上，
+    //    表现为「日志显示已提交生图、存档里却一张图都没有」——图片请求全丢在 3210。
+    process.env.PORT = String(port);
     if (port !== PORT) {
       console.warn(`[Server] 端口 ${PORT} 已被占用，自动改用 ${port}（已记入 desktop-config.json）`);
       desktopConfig.writeConfig({ port });

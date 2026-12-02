@@ -8,6 +8,7 @@ const { v4: uuidv4 } = require('uuid');
 const { encrypt, decrypt } = require('../crypto');
 const { isUrlSafe } = require('../utils/urlGuard');
 const { normalizeGeminiBase } = require('../gemini-url');
+const { readProxyConfig, fetchText } = require('../utils/proxyFetch');
 
 module.exports = (db) => {
   const router = Router();
@@ -88,11 +89,27 @@ module.exports = (db) => {
 
   // Fetch available models from provider URL
   router.post('/fetch-models', async (req, res) => {
-    const { base_url, api_key, provider_type } = req.body;
+    const { base_url, api_key, provider_type, id } = req.body;
     if (!base_url) return res.status(400).json({ error: 'base_url required' });
 
+    // ⚠️ 密钥回落（缺陷修复，2026-12-02）：前端「编辑已有供应商」时密钥框显示的是掩码
+    //    `••••••••`，用户不重输就提交 → 这里拿不到真实密钥 → 接口 401/404，
+    //    表现为「拉不到模型」。所以请求没带可用密钥时，回落到数据库里已保存的那把。
+    let keyToUse = String(api_key || '').trim();
+    if (!keyToUse || isMaskedApiKey(keyToUse)) {
+      try {
+        const row = id
+          ? db.prepare('SELECT api_key FROM api_providers WHERE id = ?').get(id)
+          : db.prepare('SELECT api_key FROM api_providers WHERE base_url = ? ORDER BY is_default DESC, rowid DESC LIMIT 1').get(base_url);
+        if (row && row.api_key) {
+          keyToUse = decrypt(row.api_key);
+          console.log('[Providers] fetch-models: 请求未带密钥，已回落到数据库保存的密钥');
+        }
+      } catch (e) { /* 解密失败则沿用空密钥 */ }
+    }
+
     try {
-      const models = await fetchModelsFromProvider(base_url, api_key || '', provider_type || 'openai');
+      const models = await fetchModelsFromProvider(base_url, keyToUse, provider_type || 'openai', db);
       res.json(models);
     } catch (err) {
       console.error('[Providers] Fetch models error:', err.message);
@@ -218,7 +235,7 @@ module.exports = (db) => {
  * Fetch available models from an OpenAI-compatible endpoint.
  * Supports /v1/models (OpenAI) and /api/tags (Ollama).
  */
-async function fetchModelsFromProvider(baseUrl, apiKey, providerType) {
+async function fetchModelsFromProvider(baseUrl, apiKey, providerType, db) {
   const headers = { 'Content-Type': 'application/json' };
   // Sanitize apiKey: strip non-ASCII characters (e.g. • from password manager autofill)
   // Node.js fetch (undici) requires header values to be ByteStrings (Latin-1, 0-255)
@@ -248,25 +265,38 @@ async function fetchModelsFromProvider(baseUrl, apiKey, providerType) {
     if (!urlCheck.ok) {
       throw new Error(`URL not allowed: ${urlCheck.reason}`);
     }
-    const res = await fetch(modelsUrl, { headers, signal: AbortSignal.timeout(15000) });
-    console.log('[Providers] Models response status:', res.status);
+    // ⚠️ 必须走代理：Gemini/Google 等地址在国内直连不通，
+    //    而全局 fetch(undici) 不会读 proxy_config，是「Gemini 拉不到最新模型」的根因。
+    const proxy = db ? readProxyConfig(db) : null;
+    const resRaw = await fetchText(modelsUrl, headers, proxy, 20000);
+    const res = { ok: resRaw.status >= 200 && resRaw.status < 300, status: resRaw.status };
+    console.log('[Providers] Models response status:', res.status, proxy ? '(via proxy)' : '(direct)');
     if (res.ok) {
-      const data = await res.json();
+      let data;
+      try { data = JSON.parse(resRaw.text); } catch { data = null; }
       console.log('[Providers] Models response keys:', Object.keys(data).join(', '));
+      // ⚠️ Gemini 的 /v1beta/openai/models 返回的 id 带 `models/` 前缀
+      //    （如 models/gemini-3-flash-preview），直接存进 provider.model 会导致
+      //    调用时 404「model not found」。这里统一剥掉前缀，与原生端点的 name 对齐。
+      const stripModelsPrefix = (id) => String(id || '').replace(/^models\//i, '');
+      // Gemini 列表里混着 TTS / embedding / 图像生成 / 实时语音等非对话模型，
+      // 选中它们聊天必然失败。这里只保留适合对话的模型（名称含下列词的一律滤掉）。
+      const NON_CHAT_RE = /(tts|embedding|transcribe|native-audio|\blive\b|lyria|genie|robotics|aqa|decision|image)/i;
+      const keepChatModel = (id) => {
+        if (!id) return false;
+        if (!isGeminiUrl && providerType !== 'gemini') return true;   // 其他供应商不做过滤
+        return !NON_CHAT_RE.test(id);
+      };
       if (data && Array.isArray(data.data)) {
-        return data.data.map(m => m.id).filter(Boolean).sort();
+        return data.data.map(m => stripModelsPrefix(m && m.id)).filter(id => id && keepChatModel(id)).sort();
       }
       // X.AI may return { models: [...] } or { data: [...] }
       if (data && Array.isArray(data.models)) {
-        return data.models.map(m => m.id || m.name || m).filter(Boolean).sort();
+        return data.models.map(m => stripModelsPrefix(m.id || m.name || m)).filter(id => id && keepChatModel(id)).sort();
       }
       console.log('[Providers] Unexpected models format, data keys:', Object.keys(data));
     } else {
-      // Log error body for debugging
-      try {
-        const errText = await res.text();
-        console.error('[Providers] Models fetch failed:', res.status, errText.slice(0, 500));
-      } catch {}
+      console.error('[Providers] Models fetch failed:', res.status, String(resRaw.text || '').slice(0, 500));
     }
   } catch (e) {
     console.error('[Providers] Models fetch error:', e.message, 'cause:', e.cause?.message || 'none', 'code:', e.cause?.code || 'none');
@@ -280,22 +310,35 @@ async function fetchModelsFromProvider(baseUrl, apiKey, providerType) {
 
   // Gemini: try /v1beta/openai/models, fallback to known models
   if (providerType === 'gemini' || isGeminiUrl) {
-    console.log('[Providers] Gemini models endpoint failed, returning known models (includes Gemini 3.x)');
+    console.log('[Providers] Gemini models endpoint failed, returning known models');
+    // 兜底列表按 2026-12-02 实测的 /v1beta/openai/models 返回顺序精选，
+    // 只列适合对话的型号；真正的最新列表仍以接口返回为准。
     return [
-      // Gemini 3.x (latest, June 2026)
-      'gemini-3.5-flash',              // Stable: flagship Flash for agentic workflows
-      'gemini-3-flash-preview',         // Preview: latest Pro-class Flash
-      'gemini-3.1-pro-preview',        // Preview: latest Pro with enhanced reasoning
-      'gemini-3.1-pro-preview-customtools', // Preview: optimized for agentic workflows with custom tools
-      'gemini-3.1-flash-lite',         // Stable: fast & cost-effective
-      // Gemini 2.5 (stable, widely used)
-      'gemini-2.5-flash',               // Stable: best price/perf, supports reasoning
-      'gemini-2.5-pro',                 // Stable: most advanced 2.x, deep reasoning
-      'gemini-2.5-flash-lite',          // Stable: fastest 2.5, cost-effective
-      // Older fallbacks (still available)
-      'gemini-2.0-flash',               // Being shut down, fallback only
-      'gemini-1.5-flash',               // Older fallback
-      'gemini-1.5-pro',                 // Older fallback
+      // 别名（始终指向当前最新）
+      'gemini-pro-latest',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
+      // Gemini 4.x
+      'gemini-4-argon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      // Gemini 3.x
+      'gemini-3.8-flash',
+      'gemini-3.7-flash',
+      'gemini-3.6-flash',
+      'gemini-3.5-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-pro-preview',
+      'gemini-3.1-flash-lite',
+      'gemini-3-flash-preview',
+      // Gemini 2.5（稳定、常用）
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      // Gemma 开放模型
+      'gemma-4-31b-it',
+      'gemma-4-26b-a4b-it',
     ];
   }
 
