@@ -2,8 +2,8 @@
  * MVU (engine-card variable system) shared helpers.
  *
  * Used by:
- *   - chat.js   -> buildMvuPromptModule(): inject the main-AI variable-sync module,
- *                  chosen to MATCH the faction the card itself already speaks.
+ *   - chat.js   -> 变量更新已迁到写文件新链：主 AI 在 finish_turn 里给 worldStatePatch，
+ *                  由 brainSplit.normalizeWorldStatePatch 清洗后应用；本模块只保留卡片识别。
  *   - detectMvuCard() / detectMvuFaction(): card-format helpers (also used by tests).
  *
  * Why factions matter (see docs/AI-GAL-MVU-COMPAT-PLAN.md, gap G10):

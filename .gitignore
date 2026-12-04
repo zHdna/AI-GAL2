@@ -20,7 +20,7 @@ data/generated_images/
 data/tts-cache/
 data/tts-cache-bak/
 data/tts-queue.json
-data/thumbs/
+/data/thumbs/
 server/generated_images/
 public/uploads/
 
