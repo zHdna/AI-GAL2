@@ -376,6 +376,42 @@ function hasSubjectTag(prompt) {
 }
 
 /**
+ * 「种族性别」的自然语言兜底（2026-12-04 用户要求）。
+ *
+ * 纯自然语言模式下不能塞 `1boy` / `cat_ears` 这类标签（会把写实底模拉回插画域），
+ * 但性别与种族**必须**出现在画面里：头像自动生成时，画师第二趟只看得到标签包，
+ * 漏写一句就会把男性角色画成女孩（实测：舰载 AI 少年 → 女孩）。
+ *
+ * 判据：散文里已有该性别词 ↔ 不再追加（不重复、不覆盖用户的写法）。
+ * @returns {string} 可能要追加了一句的提示词
+ */
+function ensureRaceGenderProse(prompt, type, portrait) {
+  const text = normalizeProsePrompt(prompt);
+  if (!text) return text;
+  // 性别词：男性 / 女性 / 双性各自的自然语言候选（含冠词变形，避免 "a man" 与 "males" 漏判）
+  const rg = String((portrait && (portrait['种族性别'] || portrait.race_gender)) || '').toLowerCase();
+  if (!rg) return text;
+  const isMale = /(^|_)(boy|man|male)$/.test(rg);
+  const isFuta = /(^|_)futa$/.test(rg);
+  const genderRe = isMale ? /\b(boy|man|male|he|his|him)\b/i
+    : isFuta ? /\b(futa|herm|intersex)\b/i
+    : /\b(girl|woman|female|she|her)\b/i;
+  const race = rg.replace(/_(boy|man|male|girl|woman|female|futa)$/, '');
+  const racePhrase = (race && race !== 'human' && race !== '人类') ? race.replace(/_/g, ' ') : '';
+  if (genderRe.test(text) && (!racePhrase || text.toLowerCase().includes(racePhrase.split(' ')[0]))) return text;
+  const art = (w) => (/^[aeiou]/i.test(w) ? 'an' : 'a');
+  const subject = isMale ? (racePhrase ? `${art(racePhrase)} ${racePhrase} young man` : 'a young man')
+    : isFuta ? (racePhrase ? `${art(racePhrase)} ${racePhrase} person` : 'a person')
+    : (racePhrase ? `${art(racePhrase)} ${racePhrase} young woman` : 'a young woman');
+  // 追加在句首最有效（写实底模对开头的修饰更敏感），并保持一句话的自然语序。
+  const out = genderRe.test(text)
+    ? (racePhrase && !text.toLowerCase().includes(racePhrase.split(' ')[0]) ? `${racePhrase} features are clearly visible on the figure. ${text}` : text)
+    : `${subject[0].toUpperCase()}${subject.slice(1)}, the subject of the picture, appears in the frame. ${text}`;
+  console.log('[ImageGen] 纯自然语言 guard：散文缺种族性别，已补入 →', subject);
+  return out;
+}
+
+/**
  * Last-resort guard: make sure a subject/gender TAG exists before the prompt is sent out.
  *
  * Every Danbooru-tag-driven model keys identity off this tag; without it the subject count is
@@ -1389,11 +1425,13 @@ const imageRoutes = (db) => {
     // This is a safety net for prompts built outside the normal pipeline (or by a weak model);
     // in the normal flow the tag is already present, so nothing is injected.
     if (isPureProseMode) {
-      // 纯散文里绝不能补 `1girl` 这种标签（那会把写实底模拉回插画域）。只做提示性日志。
-      if (!/\b(girl|boy|man|woman|male|female|lady|gentleman|person|people|figure)\b/i.test(prompt) && !isSceneOnly) {
-        console.warn('[ImageGen] 纯自然语言模式：散文里没有明显的人物性别词，请检查画师输出');
+      // 纯散文里绝不能补 `1girl` 这种标签（那会把写实底模拉回插画域）。
+      // 但「种族性别」这句自然语言**必须**进画面（2026-12-04 用户要求）：
+      // 从前这里发现散文里没有性别词时只打一条 warn，于是画师漏写时头像的性别就没人管了。
+      if (!isSceneOnly) {
+        prompt = ensureRaceGenderProse(prompt, type, portrait);
       }
-      console.log('[ImageGen] 纯自然语言模式 — 跳过 1girl/1boy 标签兜底');
+      console.log('[ImageGen] 纯自然语言模式 — 跳过 1girl/1boy 标签兜底（种族性别已用自然语言补齐）');
     } else {
       const guard = isSceneOnly ? { prompt, injected: null } : ensureSubjectTag(prompt, type, portrait);
       if (guard.injected) {

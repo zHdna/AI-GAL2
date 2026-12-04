@@ -110,10 +110,17 @@ const MERGED_AGENT_SYS = [
 '=== 登场 CG（仅当输入里有【本轮需登场CG的角色】时才产出） ===',
 '输入若给出【本轮需登场CG的角色】列表，说明这些角色在本存档首次登场（代码已按名册判定）。',
 '你必须为其中**每个角色**额外输出 debutImagePrompt（角色名 → 提示词）：',
-'· 必须是 Anima 两层结构：Hard Tags 一行 + 空行 + 2~3 句英文自然语言；',
-'· Hard Tags 里**必定包含 half_body**（半身取景），不得出现 close-up / portrait / headshot / full_body；',
-'· 自然语言层必须描述【当前场景】（环境、时间、光线、周围物件），不得只写人物外观；',
-'· 外观/服装标签取自名册；种族标签要拆开（elf_girl → 1girl, elf, pointy_ears）；',
+'· 它和 NSFW CG 的 imagePrompt 是**同一类东西**：都是你读完本轮正文后，对【这一格画面】的描述；',
+'  区别只有一个 —— CG 描述剧情正在进行的那一幕；登场 CG 描述**这个角色第一次出现在镜头前的那一刻**。',
+'· 画面上要有这个角色（半身），也要有他/她登场时所在的情景（地点、周围物件、此刻正在发生什么、光从哪里来）；',
+'  ❌ 不是头像、不是证件照、也不是纯背景板：只写人物外观、或只写一句「背景虚化」都算失败。',
+'· 必须是 Anima 两层结构：Hard Tags 一行 + 空行 + 2~3 句英文自然语言（与 NSFW CG 同一格式）；',
+'· Hard Tags 只写身份与外观：安全分级 + 角色锚点 + 发色发长瞳色 + 服装 + 道具 + half_body + 姿势标签，另外**必须包含一个种族性别整词** `a_<种族>_<性别>`（例：a_human_boy / a_elf_girl / a_starwing_boy），它取代普通的 1girl/1boy；',
+'  地点 / 时间 / 光线 / 氛围**不要写成场景标签**，全部交给自然语言层；',
+'· 自然语言层：第 1 句写登场动作（推开门 / 从暗处走出 / 全息影像在面板上亮起），随后写【当前场景】里此刻的情景，',
+'  最后一句写照亮主体的光与背景层次；',
+'· ❌ 禁止 plain background / neutral background / studio backdrop / abstract background 这类无地点背景；',
+'· 外观/服装标签取自名册；种族性别以整词为准（elf_girl → a_elf_girl，不再写 1girl + elf 两个标签）；',
 '· 列表为空或未给出时，debutImagePrompt 必须为 null，绝不凭空造。',
 '',
 '=== NSFW 结束空镜（nsfwEnd / sceneImagePrompt） ===',
@@ -467,8 +474,13 @@ function buildStoryAgentInput(input) {
   const debuts = Array.isArray(o.debutNames) ? o.debutNames.filter(Boolean) : [];
   if (debuts.length) {
     parts.push('', '【本轮需登场CG的角色】' + debuts.join('、'));
-    parts.push('（这些角色在本存档首次登场，请为每个角色输出 debutImagePrompt）');
+    parts.push('（这些角色在本存档首次登场，请为每个角色输出 debutImagePrompt：描述他/她第一次出现在镜头前那一刻的情景，不是头像）');
   }
+  // 【当前场景】是登场 CG 的情景来源（与 NSFW CG 的 imagePrompt 同一路：都来自本轮正文）。
+  // 以前不给这一段，子代理只拿得到名册外貌，debutImagePrompt 就退化成一张没有地点的大头像。
+  const sceneSrc = String(o.sceneSource || '').replace(/\s+/g, ' ').trim();
+  parts.push('', '【当前场景】（登场 CG 必须据此描述角色登场那一刻的情景：地点 / 周围环境 / 正在发生的事 / 光线）',
+    sceneSrc.slice(0, 1600) || '(本轮没有正文)');
   const fc = o.flowCtx || {};
   parts.push('', '【NSFW 流程状态】' + (fc.nsfwFlow ? '流程中' : '不在流程中'));
   if (fc.videoTrigger) parts.push('', '【视频生成条件】' + String(fc.videoTrigger));

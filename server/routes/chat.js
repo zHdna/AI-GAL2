@@ -28,6 +28,8 @@ const { SETTINGS_ID, APP_KEYS, EVENT_LOG_FILE, ROSTER_FILE, CARD_FILE, WORLDBOOK
 const { applyWorldStateFromText, applyJsonPatch, extractCheckpoint } = require('../utils/jsonpatch');
 const { isPathWithin } = require('../utils/pathGuard');
 const { normalizeGeminiBase } = require('../gemini-url');
+// 种族性别整词（a_human_boy / a_elf_girl）：代码拼好再交给画家第二趟。
+const raceGenderWord = require('../utils/raceGenderWord');
 const savePaths = require('../savePaths');
 const { lookupAnimeEnglishName } = require('../utils/anime-names');
 const { resolveContextWindow } = require('../utils/contextWindow');
@@ -565,9 +567,14 @@ const GENDER_TAG_MAP = {
   'girl': '1girl',
   'boy': '1boy',
   'futa': '1futa',
+  'woman': '1girl',
+  'man': '1boy',
 };
 // Known gender words used to parse 种族性别 (race_gender format)
-const GENDER_WORDS = ['futa', 'girl', 'boy'];
+// ⚠️ 'man' 与 'woman' 也在列表里：main AI 的 update_roster 契约允许 race_gender 写成 human_man，
+// 少了这两个词，`human_man` 会被当成「未知种族 human_man」原样塞进提示词，
+// 人数标签还会退化成 1girl —— 男性角色直接画错性别（2026-12-04 实测名册里的 human_man 条目）。
+const GENDER_WORDS = ['futa', 'girl', 'boy', 'woman', 'man'];
 // 'pending' avatars older than this are treated as dead triggers (retryable) instead of
 // in-flight generations. Real ComfyUI generations complete within ~5 minutes.
 const PENDING_STALE_MS = 30 * 60 * 1000;
@@ -769,6 +776,8 @@ function buildPortraitPromptNatural(re) {
   //    头像永远是「单人半身正面」，所以取景与单人锚点是常量，不需要模型判断。
   const subject = parts.shift() || 'a person';
   const details = parts.filter(Boolean);
+  // 开头的主体短语就是「种族性别整词」的自然语言形式：a human boy / an elf girl。
+  // 单靠 "a boy" 时写实底模常把少年画成女孩（实测），带种族的整词更稳。
   let sentence = 'A half-body waist-up portrait of ' + subject;
   if (details.length) sentence += ', ' + details.join(', ');
   sentence += '. Facing the viewer, centred in the frame, plain neutral background, soft even lighting, upper body and face clearly readable.';
@@ -1072,6 +1081,58 @@ function ensureSafetyRating(prompt, fallback) {
   return { prompt: caption ? `${out}\n\n${caption}` : out, injected: rating };
 }
 
+/**
+ * 登场 CG 的标签侧必须带「种族性别」与「单人锚点」（2026-12-04 用户要求）。
+ *
+ * 为什么放在代码里而不是只靠提示词：
+ *   · 画家第二趟（纯自然语言改写）手里只有标签包，标签包没有 1boy 时它完全有自由把
+ *     舰载 AI 少年写成女孩；头像链路一直有这条兜底（buildPortraitHardTags），
+ *     登场 CG 却漏了 —— 这里补齐，保证两条链路判据一致。
+ *
+ * 只动 Hard Tags 行：自然语言层（子代理写的登场情景）逐字保留。
+ * @returns {{prompt:string, injected:string[]}}
+ */
+function ensureRaceGenderTags(prompt, entry) {
+  const text = String(prompt || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return { prompt: text, injected: [] };
+  const hasLayers = hasAnimaHybridLayers(text);
+  const lines = text.split('\n');
+  const hardLine = hasLayers ? lines.shift() : text;
+  const tags = hardLine.split(',').map(t => t.trim()).filter(Boolean);
+  const injected = [];
+  const parts = splitRaceGender((entry && entry['种族性别']) || '');
+  const hasCount = tags.some(t => /^\d+\+?(girl|girls|boy|boys|futa|other)s?$/i.test(normalizeTagKey(t)));
+  // 人数标签插到最前（安全分级之后由 cleanHardTagLine 处理，这里只管身份）
+  if (!hasCount && parts.genderTag) { injected.push(parts.genderTag); }
+  for (const t of (parts.raceTags || [])) {
+    if (t && !tags.some(x => normalizeTagKey(x) === normalizeTagKey(t))) injected.push(t);
+  }
+  if (!injected.length) return { prompt: text, injected: [] };
+  const newHard = [...injected, ...tags].join(', ');
+  return { prompt: hasLayers ? newHard + '\n\n' + lines.join('\n').trim() : newHard, injected };
+}
+
+// ── 种族性别整词化（2026-12-04 用户要求）────────────────────────────────
+// 实现见 server/utils/raceGenderWord.js（纯函数，单独可测）：
+//   · 代码在交给画家第二趟之前，把标签包里的 `1boy` / `1girl` 换成 `a_<种族>_<性别>`
+//     （a_human_boy / a_elf_girl / a_starwing_boy）；
+//   · 第二趟必须把它落成 "the human boy" / "an elf girl" 这种带种族与性别的说法，性别不再含糊。
+// 这里保留同名薄包装，调用点与日志文案不用改。
+function composeRaceGenderWords(hardTags, entries) {
+  return raceGenderWord.composeRaceGenderWords(hardTags, entries);
+}
+
+function hasRaceGenderWord(hardTags) {
+  return raceGenderWord.hasRaceGenderWord(hardTags);
+}
+/** 提示词是否可安全做 Hard-Tags 操作（两层结构，或单段的逗号标签串）。 */
+function isAnimaHybridLayersOrSingle(prompt) {
+  const t = String(prompt || '');
+  if (!t.trim()) return false;
+  if (hasAnimaHybridLayers(t)) return true;
+  return t.includes(',');
+}
+
 /** 登场 CG 提示词的完整代码侧规范化：half_body + 安全分级，其余不动。 */
 function prepareDebutCgPrompt(prompt, fallbackSafety) {
   const framing = ensureHalfBody(prompt);
@@ -1110,21 +1171,38 @@ function buildDebutCgPrompt(entry, enName, opts) {
   }
   const hardTags = dedupeHardTagLine(tags.join(', '));
 
-  // 自然语言层：优先用英文的场景描述（画家给的英文层 / 主AI 英文 ### cg 段）
+  // 自然语言层 = 【角色】+【登场那一刻的情景】，缺一半就会退化成一张大头像（用户报的现象）。
+  // 旧兜底的三处问题（2026-12-04 修）：
+  //   ① 场景只来自 ### cg，而日常场景的 ### cg 是空的 → 永远落到「背景虚化」这句空话；
+  //   ② 只有中文场景时整段丢掉，不给任何情景 → 画面只剩人；
+  //   ③ 全篇用 her，男性角色（如舰载 AI 少年）画出来性别就不对。
+  // 情景由【画面导演子代理】按本轮正文描述（与 NSFW CG 的 imagePrompt 同一路来源），
+  // 代码这里只负责把英文情景原样接进自然语言层，不自己编地点、也不做地名翻译。
   const scene = String(o.scene || '').replace(/\s+/g, ' ').trim();
   const sceneEn = scene && !/[\u4e00-\u9fff]/.test(scene) ? scene : '';
   const appearance = (buildPortraitPromptNatural(re) || '')
-    .replace(/^A portrait of\s+/i, '')
+    .replace(/^A (?:half-body waist-up portrait|portrait) of\s+/i, '')
     // 去掉 portrait 版自带的 solo 锚定尾巴（"solo, a single character, …"）：
     // 登场 CG 的单人锚点在 Hard Tags 里，自然语言层不需要再念一遍。
     .replace(/,\s*solo,[\s\S]*$/i, '')
+    // 去掉 portrait 版的「正面朝向镜头 + 纯色背景 + 均匀光」模板句 ——
+    // 那正是登场 CG 变成证件照的直接原因。
+    .replace(/\.?\s*Facing the viewer[\s\S]*$/i, '')
+    .replace(/,\s*[^,]*plain neutral background[^,]*/i, '')
     .trim();
   const who = appearance || 'the character';
-  const first = `A half-body shot of ${who}, the character occupying the centre of the frame with her upper body and face clearly readable.`;
+  const pronoun = (() => {
+    const rg = String(re['种族性别'] || '').toLowerCase();
+    if (/(^|_)(boy|male|man)$/.test(rg)) return 'his';
+    if (/(^|_)(futa)$/.test(rg)) return 'their';
+    return 'her';
+  })();
+  const first = `A half-body shot of ${who}, captured at the moment the character first appears on screen, ${pronoun} upper body and face clearly readable in the frame.`;
   const second = sceneEn
-    ? sceneEn
-    : 'The surroundings of the current scene stay visible behind her rather than being blurred away, framing the moment she arrives.';
-  const third = 'The key light comes from the front-left, keeping her face and upper body clearly exposed, while the background recedes softly out of focus.';
+    || 'This is the situation in which the character appears in the current scene: the surrounding place and what is happening around the character in that moment.';
+  const third = sceneEn
+    ? 'The light of that place falls on the character from one side, the background holding its own depth so the arrival reads as a scene rather than a studio portrait.'
+    : 'The key light comes from the front-left, keeping the face and upper body clearly exposed, while the background keeps its depth beyond the figure.';
   return { prompt: composeAnimaHybrid(hardTags, [first, second, third].join(' ')), hardTags };
 }
 
@@ -1838,6 +1916,24 @@ module.exports = (db) => {
     } catch (err) { /* 视频未配置 */ }
     const flowCtx = { nsfwFlow: nsfwFlowNow, videoTrigger: videoTriggerText };
 
+    // ── 登场 CG 的场景依托（2026-12-04）────────────────────────────────────
+    // 用户报「登场 CG 只会生成一张大头像」。根因不是取景标签，而是**场景没传下去**：
+    // 画面上半身取景没错，但模型手里只有名册外貌，自然写成纯色背景的人像。
+    // 场景取本轮正文；首轮再加开场白（很多卡的地点/天气/光线只写在开场白里），
+    // 只有开场白没有正文的轮次则直接用开场白，保证这一项永远不为空。
+    const sceneSourceText = (() => {
+      const story = extractStorySectionText(fullText) || String(fullText || '').trim();
+      const opening = (roundNo <= 1 && character && character.first_message) ? String(character.first_message) : '';
+      if (story && opening) return (story + '\n' + opening).trim();
+      return story || opening;
+    })();
+    const debutSceneText = (() => {
+      if (!debutNames.length) return '';
+      const story = extractStorySectionText(fullText);
+      const opening = (roundNo <= 1 && character && character.first_message) ? String(character.first_message) : '';
+      return String(story || opening || sceneSourceText || '').trim();
+    })();
+
     // 剧情子代理是唯一的格式与画面字段来源；失败时只降级为纯正文渲染。
     let butlerProvider = provider;
     try {
@@ -1880,7 +1976,8 @@ module.exports = (db) => {
       try {
         const worldStateText = renderWorldStateBrief(worldState);
         const agentOut = await callMergedAgent(
-          butlerProvider, fullText, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText, hasMVU
+          butlerProvider, fullText, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText, hasMVU,
+          sceneSourceText, debutSceneText
         );
         butlerThinking = agentOut.thinking || '';
         const agentJson = parseMergedAgentJson(agentOut.raw);
@@ -1997,7 +2094,15 @@ module.exports = (db) => {
           //    头像固定是「半身、正面、单人」的简单构图，代码用固定句式把标签填进去已经足够，
           //    省掉一次往返，直接提交生图。
           const caption = buildPortraitPromptNatural(p) || buildPortraitPrompt(p, getPortraitQualityPrefix(db));
-          sendPortraitPrompt(caption, entry);
+          // 种族性别硬锚（2026-12-04）：散文模式下没有 1boy/1girl 标签，性别全靠这一句。
+          const rgParts = splitRaceGender(p['种族性别'] || '');
+          const rgWord = `a ${String(rgParts.race || 'human').replace(/_/g, ' ')} ${rgParts.gender}`;
+          const captionWithSubject = new RegExp('\\b' + rgParts.gender + '\\b', 'i').test(caption)
+            ? (String(rgParts.race || 'human').toLowerCase() !== 'human' && !caption.toLowerCase().includes(String(rgParts.race).replace(/_/g, ' '))
+                ? (String(rgParts.race).replace(/_/g, ' ') + ' features are clearly visible on the figure. ' + caption)
+                : caption)
+            : (rgWord.charAt(0).toUpperCase() + rgWord.slice(1) + ', the subject of the portrait, is clearly a ' + String(rgParts.race || 'human').replace(/_/g, ' ') + ' ' + rgParts.gender + '. ' + caption);
+          sendPortraitPrompt(captionWithSubject, entry);
           portraitTriggered = true;
           return;
         } else {
@@ -2056,8 +2161,17 @@ module.exports = (db) => {
         catch (err) { /* 忽略总存档复用失败 */ }
       }
       if (!old || !hadRealAvatar) {
+        // 种族性别一律回到名册（2026-12-04 用户要求）：头像提示词里的 1girl/1boy 与种族标签
+        // 全部取自 `种族性别`，而 update_roster 没把它写对时（漏填、写成根本不存在的种族词），
+        // 头像性别就会画错。上一轮的条目里已经有可信值时，用它覆盖主 AI 本轮的乱填。
+        const merged = buildRosterEntry(p);
+        const prevRG = old && String(old['种族性别'] || '').trim();
+        const nextRG = String(merged['种族性别'] || '').trim();
+        if (prevRG && (!nextRG || !GENDER_WORDS.some(g => nextRG.toLowerCase().endsWith('_' + g) || nextRG.toLowerCase() === g))) {
+          merged['种族性别'] = prevRG;
+        }
         const entry = old
-          ? Object.assign({}, old, buildRosterEntry(p), { avatar: oldAvatar || 'pending' })
+          ? Object.assign({}, old, merged, { avatar: oldAvatar || 'pending' })
           : buildRosterEntry(p);
         fileRoster[p.name] = entry;
         if (savePath) fs.writeFileSync(safeSavePath(savePath, ROSTER_FILE), JSON.stringify(fileRoster, null, 2), 'utf8');
@@ -2071,7 +2185,11 @@ module.exports = (db) => {
           try {
             triggerDebutCg({
               name: p.name, entry, painterResult: butlerResult,
-              scene: extractStorySectionText(fullText) || String(fullText || '').slice(0, 600),
+              // 画面导演描述的「登场情景」（与 NSFW CG 的 imagePrompt 同一路来源）。
+              debutScene: butlerResult.imagePrompt || '',
+              // 情景底稿：本轮正文（首轮含开场白）。真正决定画面的「登场情景」是上面
+              // 画面导演描述的 debutScene；这里只是子代理偷懒时给第二趟兜底用的上下文。
+              scene: debutSceneText || extractStorySectionText(fullText) || String(fullText || '').slice(0, 600),
               safety: sceneState === 'NSFW' ? 'nsfw' : 'safe',
               provider: resolvePainterProvider(), conversation_id, savePath,
               reason: 'roster-registered',
@@ -2978,7 +3096,16 @@ module.exports = (db) => {
         }
       } catch (streamErr) {
         console.error('[Stream] Provider error:', streamErr.message);
-        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Internal error occurred' })}\n\n`);
+        // 把真实原因交给前端：固定的「Internal error occurred」会把上游 500、
+        // 工具协议不符、预算耗尽等完全不同的故障抹成同一句，让人误以为是提示词问题。
+        const detail = String(streamErr && streamErr.message ? streamErr.message : streamErr || '未知错误');
+        try {
+          if (!res.writableEnded) {
+            res.write(`event: error\ndata: ${JSON.stringify({ error: detail, message: detail })}\n\n`);
+          }
+        } catch (writeErr) {
+          console.warn('[Stream] error event not delivered (client gone):', writeErr.message);
+        }
       }
 
       activeStreams.delete(streamId);
@@ -2997,7 +3124,7 @@ module.exports = (db) => {
       } else {
         // 连接已被客户端关掉时，write 会抛 ERR_STREAM_WRITE_AFTER_END / 冒泡成 unhandledRejection
         //（历史上就见过 `ReferenceError: streamId is not defined` 这种次级异常刷屏）。
-        const msg = 'Internal error occurred';
+        const msg = String(err && err.message ? err.message : 'Internal error occurred');
         try {
           if (!res.writableEnded) {
             res.write(`event: error\ndata: ${JSON.stringify({ error: msg, message: msg })}\n\n`);
@@ -4245,9 +4372,16 @@ module.exports = (db) => {
     }
   }
 
-  async function callMergedAgent(provider, narrative, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText = '', hasMVU = false) {
+  /**
+   * 调用「画面导演」合并子代理。
+   *
+   * `sceneSource` / `debutScene` 是登场 CG 的场景依托（2026-12-04）：登场 CG 画的是
+   * 「这个角色第一次出现在镜头前的那一刻」，场景必须从正文 / 开场白里取。以前不传这两项，
+   * 模型只拿得到名册外貌，于是每次都写出一张没有地点、没有光线的大头像（用户报的现象）。
+   */
+  async function callMergedAgent(provider, narrative, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText = '', hasMVU = false, sceneSource = '', debutScene = '') {
     const input = brainSplit.buildStoryAgentInput({
-      narrative, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText, hasMVU,
+      narrative, rosterText, sceneState, cardName, debutNames, flowCtx, worldStateText, hasMVU, sceneSource, debutScene,
     });
     const messages = [
       { role: 'system', content: brainSplit.MERGED_AGENT_SYS },
@@ -4354,7 +4488,21 @@ module.exports = (db) => {
       const calls = diag.toolCalls;
       if (!calls.length) {
         if (wroteAnything) break; // 已通过工具写入，模型停止时仍可读回文件。
-        throw new Error('主AI没有调用写文件工具。写文件模式只接受工具写入，不接受普通文本输出。');
+        // 先把「上游/网关出错」与「模型真的没调工具」分开：两者的处置完全不同，
+        // 混成一句「没有调用写文件工具」会把上游 500 误导成提示词问题。
+        const text = String(diag.contentText || '').trim();
+        if (text) {
+          throw new Error('主AI没有调用写文件工具，而是直接输出了正文（' + text.length + ' 字）。'
+            + '写文件模式只接受工具写入；请确认该模型支持 function calling。');
+        }
+        const fr = diag.finishReason || '(none)';
+        const rc = Number(diag.reasoningChars || 0);
+        if (rc > 0) {
+          throw new Error('主AI把输出预算全花在思维链上了（思维链 ' + rc + ' 字，正文 0 字，finish_reason='
+            + fr + '）。请调大该供应商的「最大输出长度」，或关闭思考模式。');
+        }
+        throw new Error('主AI没有返回任何工具调用，也没有正文（finish_reason=' + fr
+          + '，正文 0 字）。常见原因：上游网关报错、模型不支持工具调用、或请求被上游拦截。');
       }
 
       const normalizedCalls = calls.map((c, i) => ({
@@ -4672,10 +4820,17 @@ module.exports = (db) => {
         let reasoningChars = 0;
         // 流式 tool_calls 累加器：index → { id, name, args }（见下方 delta 解析处）
         const toolCallsAcc = {};
+        // 上游把错误当 200 响应体下发时的原文（见 data 分支的 json.error 处理）
+        let upstreamError = '';
         streamT0 = Date.now();
         const decoder = new StringDecoder('utf8');
 
         console.log('[Stream] Response status:', res.statusCode, 'content-type:', res.headers['content-type']);
+        // 非 2xx 且非 401/403：直接说明是上游故障，别让它滑到「模型没调工具」上去。
+        if (res.statusCode >= 400 && res.statusCode !== 401 && res.statusCode !== 403) {
+          console.error(`[Stream] 上游 HTTP ${res.statusCode} from ${provider?.name || '(unnamed)'}`,
+            `(${provider?.base_url || '?'}) | model: ${provider?.model}`);
+        }
         if (res.statusCode === 401 || res.statusCode === 403) {
           // Tell the two 401 causes apart: a key that is absent/placeholder (our side) vs. one the
           // provider rejects (their side). Without this the log sends you hunting for a bad URL.
@@ -4701,6 +4856,9 @@ module.exports = (db) => {
           // X.AI non-streaming: accumulate full response, process on end
           if (provider_type === 'xai' && !body.stream) return;
 
+          // 上游把错误当普通 200 响应体吐出来时（代理网关常见），必须记下来，
+          // 否则整段被 JSON.parse 后的「无 choices」静默吞掉，最后只会看到
+          // 「主AI没有调用写文件工具」这种把锅甩给提示词的假象。
           const lines = buffer.split('\n');
           buffer = lines.pop() || '';
 
@@ -4728,11 +4886,22 @@ module.exports = (db) => {
               //    调用方却拿到空数组）。
               const doneTc = Object.keys(toolCallsAcc).sort((a, b) => a - b).map(k => toolCallsAcc[k]).filter(t => t && t.name);
               if (doneTc.length) console.log('[Stream] tool_calls 聚合完成([DONE]):', doneTc.map(t => t.name + '(' + t.args.length + 'B)').join(', '));
+              if (!doneTc.length && upstreamError) {
+                reject(new Error('上游返回错误：' + upstreamError));
+                return;
+              }
               resolve({ toolCalls: doneTc });
               return;
             }
             try {
               const json = JSON.parse(dataStr);
+              // 上游错误负载：{"error":{"message":"."}} 或 {"error":"..."}
+              if (json && json.error) {
+                const em = typeof json.error === 'string' ? json.error
+                  : (json.error.message || json.error.msg || JSON.stringify(json.error));
+                upstreamError = String(em || '').slice(0, 800);
+                console.error('[Stream] Upstream error payload from', provider?.name || '(unnamed)', ':', upstreamError);
+              }
               if (provider_type === 'ollama') {
                 const msg = json.message || {};
                 const token = msg.content || '';
@@ -4875,6 +5044,11 @@ module.exports = (db) => {
           if (tcList.length) {
             console.log('[Stream] tool_calls 聚合完成:', tcList.map(t => t.name + '(' + t.args.length + 'B)').join(', '));
           }
+          // 上游给了错误负载、却一个工具调用都没有：这是上游故障，不是模型不听话。
+          if (!tcList.length && upstreamError) {
+            reject(new Error('上游返回错误：' + upstreamError));
+            return;
+          }
           resolve({ toolCalls: tcList });
         });
         res.on('error', (e) => reject(e));
@@ -4986,12 +5160,15 @@ module.exports = (db) => {
 
 === 输入 ===
 - 【标签包】：逗号分隔的 danbooru 标签（含人数 / 性别 / 种族 / 外观 / 服装 / 动作 / 道具 / 场景锚点 / 安全分级）
-- 【场景原句】：管家AI 给出的英文场景描述（构图 / 光照 / 氛围），可能为空
+- 【场景原句】：画面导演对本轮情景的描述（构图 / 光照 / 氛围），可能为空；任务为 debut 时它就是这个角色**登场那一刻的情景**，是最关键的画面信息
 - 【本轮任务】：cg（CG 画面）/ debut（角色登场 CG，必须写明半身取景）/ portrait（头像）/ video（视频镜头，必须写清动作变化与运镜）
 
 === 输出规则（违反任何一条都算失败）===
 1. 只输出一行 JSON：{"prose":"..."}，prose 是【纯英文】。
 2. prose 用纯自然语言，把标签全部翻译掉：下划线标签、逗号标签串、character: / participant: 前缀都不进 prose。
+   ⚠️【种族性别整词最高优先级】标签包里的 a_<种族>_<性别> 形式（如 a_human_boy / a_elf_girl / a_starwing_boy）
+   必须原样落成同等信息量的名词短语：「the human boy」/「an elf girl」，第 1 句就要说清楚他/她是哪个种族、什么性别；
+   只写 the character / the figure / they 都算失败。它已经包含了种族与性别，不要再补 1girl / 1boy / elf 这几个标签。
    把标签翻译成自然语言：1girl → a young woman / the girl；black_hair → with long black hair；half_body → a half-body (waist-up) shot；nsfw → 用画面本身表达成人向内容（裸露 / 亲密），不要写 "nsfw" 这个词。
 3. 保留标签包里的【全部信息】：人数与性别、种族特征、发型发色瞳色、身材、服装（含颜色）、道具、场景锚点。
    ⚠️【人数必须与标签包的人数标签严格一致】标签包开头的 1girl / 1boy / 2girls / 1boy, 1girl 就是画面上的人数。
@@ -5011,9 +5188,13 @@ module.exports = (db) => {
    · ❌ 严禁把具体姿势改写成笼统的 leans / presses / holds / embraces，也不得把"进行中"的姿势写成"事后"（after it / fastening his pants / wiping her thighs）。
    · 若标签包里**没有**任何姿势标签，就按【姿势锚点】写；两者都为空时，才可自行补一个与场景一致的姿势。
 4. 构图必须写清：景别（close-up / half-body / full-body）+ 主体占画面的比例 + 背景层级；再写空间关系与动作接触；最后写光照（主光源 → 方向 → 照亮部位 → 背景光 → 暗部）与景深。
-5. 句数：cg / debut / video 写 3~5 句；portrait 写 2~3 句。段落连贯，不要写成分点列表。
+5. 句数：cg / video 写 3~5 句；portrait / debut 写 2~3 句。段落连贯，不要写成分点列表。
 6. 写实取向：这是相机拍到的画面，不要写 anime / illustration / cel shaded / 二次元 这类词；也不要写分辨率、采样器、CFG、seed、权重数字。
-7. 任务为 debut 时：第一句必须明确是 half-body（waist-up）取景，并且必须描述【场景原句】里的当前场景。
+7. 任务为 debut 时（角色登场 CG，画的是**这个角色登场那一刻的情景**，不是头像、不是证件照）：
+   · 第 1 句：half-body（waist-up）取景 + 这个角色登场的那一刻在做什么（推门进来 / 从暗处走出 / 全息影像在面板上亮起 / 抬头看向来人）；
+   · 第 2 句：登场情景 —— 【场景原句】里他/她所在的地点与周围物件、此刻正在发生的事；没有【场景原句】时按【标签包】里的场景锚点描写，仍未提及才写成大致的环境氛围；
+   · 第 3 句（可省略）：自该地点而来的光线照亮身体哪一侧、背景有怎样的纵深；
+   · 绝对禁止「plain background / neutral background / studio backdrop / abstract background」这类无地点背景，也禁止只写人物外观。
    任务为 video 时：除画面信息外必须写清主体的动作/姿态变化、镜头推进/摇移与光线氛围的流动，不能只写静图构图。
 8. 只输出 JSON，不附解释或代码块标记。
 
@@ -5379,8 +5560,14 @@ if (isPureNaturalGenMode(cgGenMode)) {
       console.warn('[Image] 姿势锚点解析失败:', e.message);
     }
   }
+  // 交给第二趟之前，先把人数标签换成「种族性别整词」（a_human_boy / a_elf_girl）。
+  // 第二趟把这串标签翻译成散文时，性别就不会退化成一个含糊的 boy。
+  const proseBundle = composeRaceGenderWords(bundle, cgParticipants);
+  if (proseBundle !== bundle) {
+    console.log('[Painter] 种族性别整词化:', proseBundle.slice(0, 120));
+  }
   const prose = await callPainterProsePass(resolvePainterProvider(), {
-    tags: bundle,
+    tags: proseBundle,
     caption: proseCaption,
     poseAnchor,
     kind: kind || 'cg',
@@ -5816,6 +6003,8 @@ if (isPureNaturalGenMode(cgGenMode)) {
               try {
                 triggerDebutCg({
                   name: sp, entry: fileRoster[sp] || {}, painterResult: storyAgentResult,
+                  // 与主通路一致：画面导演描述的登场情景优先（纯自然语言模式下它才是最终画面）。
+                  debutScene: (storyAgentResult && storyAgentResult.imagePrompt) || '',
                   scene: sceneText, safety: 'safe', provider: resolvePainterProvider(),
                   conversation_id, savePath: save.save_path, reason: 'roster-registered-safety-net',
                 });
@@ -5867,8 +6056,11 @@ if (isPureNaturalGenMode(cgGenMode)) {
         console.log('[Image] Debut CG GUARD: injected safety rating:', prepared.safetyInjected);
       }
     } else {
+      // 场景优先级（2026-12-04）：子代理描述的登场情景 > 本轮剧情 > 当前场景 > 名册简介。
+      // 旧实现只传 o.scene，而日常场景的 o.scene 常常为空，于是兜底只能写「背景虚化」这种人像描述。
       const built = buildDebutCgPrompt(o.entry || {}, resolveEnglishName(o.entry || {}), {
-        scene: o.scene, safety: o.safety,
+        scene: String(o.debutScene || '').trim() || o.scene,
+        safety: o.safety,
       });
       prompt = built.prompt;
       source = 'code (painter gave no debutImagePrompt)';
@@ -5877,6 +6069,15 @@ if (isPureNaturalGenMode(cgGenMode)) {
     if (!/half_body/.test(prompt)) {
       console.error('[Image] Debut CG ABORTED — prompt has no half_body for:', name);
       return false;
+    }
+    // 种族性别兜底（2026-12-04 用户要求）：标签侧必须带 1boy/1girl 与种族标签。
+    // 画家写漏人数/种族时，纯自然语言第二趟会把人物性别画错（舰载 AI 少年画成女孩）。
+    if (isAnimaHybridLayersOrSingle(prompt)) {
+      const fixed = ensureRaceGenderTags(prompt, o.entry || {});
+      if (fixed.injected.length) {
+        prompt = fixed.prompt;
+        console.log('[Image] Debut CG GUARD: 补上种族性别标签:', fixed.injected.join(', '), '|', name);
+      }
     }
 
     // 打标记（持久化）：同一存档同一角色只出一次登场 CG。
@@ -5900,7 +6101,15 @@ if (isPureNaturalGenMode(cgGenMode)) {
     const stamp = new Date().toISOString();
     markRoster(stamp);
 
-    const caption = prompt.split('\n\n')[1] || '';
+    // 子代理（画面导演）给出的「登场情景」——与 NSFW CG 的 imagePrompt 是同一个字段来源，
+    // 都是子代理读完本轮正文后对【这一格画面】的描述。有它就以它为准，没有才退回画家的场景句。
+    const arrival = String(o.debutScene || '').trim().replace(/\s+/g, ' ');
+    let caption = prompt.split('\n\n')[1] || '';
+    if (arrival) {
+      const captionKey = String(caption).toLowerCase();
+      // 子代理的情景已经是完整画面描述时，画家的场景句只会稀释它（甚至把它带回「人像」）。
+      if (!captionKey || captionKey === arrival.toLowerCase() || arrival.length >= 80) caption = arrival;
+    }
     // 纯自然语言模式：代码抽标签（两层的第一行）→ 画家AI 第二趟改写成纯英文散文。
     // 上面的 half_body 断言针对的是【标签侧】（画家/代码兜底都保证有 half_body），
     // 第二趟的散文里若没写取景，只告警 —— 不再 abort（宁可画面略松也不要丢图）。
@@ -5955,7 +6164,10 @@ if (isPureNaturalGenMode(cgGenMode)) {
         }
         sendDebutRequest(fallback.prompt);
       };
-      callPainterProsePass(o.provider || resolvePainterProvider(), { tags: bundle, caption: debutCaption, kind: 'debut', name })
+      // 登场 CG 只有一个角色：人数标签换成「种族性别整词」，第二趟据此写出明确的性别。
+      const debutBundle = composeRaceGenderWords(bundle, [o.entry || {}]);
+      if (debutBundle !== bundle) console.log('[Painter] 登场 CG 种族性别整词化:', debutBundle.slice(0, 120));
+      callPainterProsePass(o.provider || resolvePainterProvider(), { tags: debutBundle, caption: debutCaption, kind: 'debut', name })
         .then(sendDebutProseOrSkip)
         .catch(e => {
           console.warn('[Image] Debut CG 第二趟异常:', e.message, '— 按纯自然语言回退规则处理');

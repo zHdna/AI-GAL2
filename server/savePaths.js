@@ -245,7 +245,11 @@ function ensureAvatarFromMaster(db, characterId, name, subSavePath) {
   // Merge master entry into sub roster (master provides the canonical base; existing
   // sub fields — if any — take precedence so per-playthrough info is preserved).
   const sr = readRoster(subSavePath) || {};
+  // 「种族性别」是头像/CG 提示词里 1girl/1boy 与种族标签的唯一来源，本存档已有一条时以本存档为准
+  // （2026-12-04）：总存档里可能是旧版本写下的值，用它覆盖会让同一个角色的性别在画面里变来变去。
+  const prevRG = sr[name] && String(sr[name]['种族性别'] || '').trim();
   sr[name] = { ...entry, ...(sr[name] || {}) };
+  if (prevRG) sr[name]['种族性别'] = prevRG;
   sr[name].avatar = entry.avatar; // ensure the reused avatar filename wins
   writeRoster(subSavePath, sr);
   return true;
