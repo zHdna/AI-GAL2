@@ -1,0 +1,88 @@
+# electron-builder 配置 —— AI-GAL2 桌面版
+#
+# 结构说明：
+#   AI-GAL2.exe           Electron 外壳（本目录的 main.js / settings.html）
+#   resources/app.asar    外壳代码（很小）
+#   resources/app-payload 真正的业务负载：server/ public/ BGM/ runtime/ node_modules/
+#
+# 为什么负载走 extraResources 而不是打进 asar：
+#   · better-sqlite3 是原生模块，必须由子进程 node.exe 从**真实路径**加载；
+#   · public/ 由 express 从磁盘提供服务，BGM/ 也按路径读取；
+#   · 保持与仓库一致的目录布局，server/paths.js 的 APP_ROOT 推断才能成立。
+
+appId: com.zhdna.aigal2
+productName: AI-GAL2
+
+# 直接使用 node_modules 里已下载的 Electron 发行版，跳过 electron-builder 的下载步骤
+# （AI-GAL 桌面版同样内置了这一份，避免构建机无法联网时卡在下载）。
+electronDist: node_modules/electron/dist
+copyright: Copyright © 2026 zHdna
+
+directories:
+  output: ../dist-desktop
+
+# 外壳自身的文件（业务负载见 extraResources）
+files:
+  - main.js
+  - preload-settings.js
+  - settings.html
+  - package.json
+
+asar: true
+
+# ⚠️ 打包必须剔除「运行时用户数据」：extraResources 是**按目录整份拷贝**的，
+#    from: ../server 会把开发机的 server/db/data.db（+ WAL 边车）和 .crypto_secret（本机
+#    加密密钥）一起打进安装包 —— 2026-09-20 实际踩到（1.0.0–1.0.4 都有）。
+#    全新安装的数据库必须由程序自己初始化，绝不能随包分发。
+extraResources:
+  - from: ../server
+    to: app-payload/server
+    filter:
+      - '**/*'
+      - '!db/data.db'
+      - '!db/data.db-shm'
+      - '!db/data.db-wal'
+      - '!db/.crypto_secret'
+      - '!generated_images/**'
+  - from: ../public
+    to: app-payload/public
+    filter:
+      - '**/*'
+      - '!uploads/**'          # 用户上传的图片绝不入包
+  - { from: ../BGM,           to: app-payload/BGM }
+  - { from: ../runtime,       to: app-payload/runtime }
+  - { from: ../node_modules,  to: app-payload/node_modules }
+  - { from: ../package.json,  to: app-payload/package.json }
+  - { from: ../GALCG.json,    to: app-payload/GALCG.json }
+  - { from: ../portrait_x.json, to: app-payload/portrait_x.json }
+  # 视频工作流占位（与上面两个同性质：仓库里就是 0 字节的"未配置"形态）。
+  # 缺了它，装出来的桌面版视频功能只会一直"跳过：工作流不存在" —— 用户连填的地方都没有。
+  - { from: ../Vedio.json,    to: app-payload/Vedio.json }
+  - { from: ../qwen3-tts-01.json, to: app-payload/qwen3-tts-01.json }
+  - { from: ../LICENSE,       to: app-payload/LICENSE }
+  # 用户文档随包发一份：装完想知道某个按钮/设置怎么用，可以直接在安装目录里翻
+  - { from: ../README.md,     to: app-payload/README.md }
+  - { from: ../操作说明.md,     to: app-payload/操作说明.md }
+  - { from: ../WORLDBOOK_ACTIVATION_GUIDE.md, to: app-payload/WORLDBOOK_ACTIVATION_GUIDE.md }
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # 直接复用仓库里已有的图标，不再另存一份 build/icon.png
+  icon: ../public/logo.png
+  artifactName: AI-GAL2-Setup-${version}.exe
+
+nsis:
+  include: installer.nsh               # 补删卸载后残留的空安装目录（见该文件注释）
+  oneClick: false                     # 显示安装向导，用户可自选安装目录
+  perMachine: false                   # 每用户安装，默认不弹 UAC；用户仍可手动装到 Program Files
+  allowElevation: true                # 允许在需要时提权
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AI-GAL2
+  uninstallDisplayName: AI-GAL2
+  # 卸载时**不要**删除用户数据（%APPDATA%\AI-GAL2 里有存档、数据库、API Key）
+  deleteAppDataOnUninstall: false
