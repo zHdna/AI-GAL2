@@ -36,12 +36,16 @@ const AppState = {
   // MVU 世界状态模型（Tier 3 闭环）：engine 卡的角色属性/世界状态树
   worldState: {},
   worldStateLoaded: false,
+  // 流式临时正文（不进入 AppState.messages）：只用于 story_delta 到达后、done 权威结果到达前的显示。
+  // key 用生成序号，避免停止后重发时旧流的增量污染新楼层。
+  streamStory: null,
   // 楼层计数器（每对 user+assistant = 1 轮）
   roundCounter: 0,
   // 调试面板轮次计数器（与 roundCounter 同步）
   debugRoundCounter: 0,
   // 用户设定
-  userProfile: { id: 0, name: '我', avatar: '', intro: '', persona_name: '', persona_avatar: '' },
+  userProfile: { id: 0, name: '我', avatar: '', intro: '', persona_name: '', persona_avatar: '', appearance: {} },
+  userAppearanceSchema: null,
   allUsers: [],
   editingUserId: null,
   // Token 统计 (from backend)
@@ -194,6 +198,17 @@ const DOM = {
   btnSaveUser: () => document.getElementById('btnSaveUser'),
   btnNewUser: () => document.getElementById('btnNewUser'),
   btnDeleteUser: () => document.getElementById('btnDeleteUser'),
+  btnOpenUserAppearance: () => document.getElementById('btnOpenUserAppearance'),
+  userAppearanceSummary: () => document.getElementById('userAppearanceSummary'),
+  userAppearanceModal: () => document.getElementById('userAppearanceModal'),
+  userAppearanceModalOverlay: () => document.getElementById('userAppearanceModalOverlay'),
+  userAppearanceModalClose: () => document.getElementById('userAppearanceModalClose'),
+  userAppearanceModalTitle: () => document.getElementById('userAppearanceModalTitle'),
+  userAppearanceGrid: () => document.getElementById('userAppearanceGrid'),
+  userAppearanceTagsPreview: () => document.getElementById('userAppearanceTagsPreview'),
+  btnSaveUserAppearance: () => document.getElementById('btnSaveUserAppearance'),
+  btnResetUserAppearance: () => document.getElementById('btnResetUserAppearance'),
+  btnCancelUserAppearance: () => document.getElementById('btnCancelUserAppearance'),
   btnUploadAvatar: () => document.getElementById('btnUploadAvatar'),
   providerList: () => document.getElementById('providerList'),
   btnAddProvider: () => document.getElementById('btnAddProvider'),
@@ -415,6 +430,7 @@ async function loadInitialData() {
     AppState.characters = characters;
     AppState.providers = providers;
     AppState.userProfile = userProfile;
+    ensureUserAppearanceOptions().then(() => fillUserForm(AppState.userProfile)).catch(() => {});
 
     if (theme) {
       // Per-mode theme vars: { dark: {...overrides}, light: {...overrides} }
@@ -428,6 +444,7 @@ async function loadInitialData() {
     renderThemeSettings();
     renderMemoryAgentSettings();
     renderImageSettings();
+    renderSkillsSettings();
     // 视频生成设置（生图的辅助）：与图像生成并列，两个挂载点都要渲染
     renderVideoSettings(document.getElementById('videoSettings'));
     renderVideoSettings(document.getElementById('videoGenSettings'));
@@ -568,6 +585,18 @@ function bindEvents() {
   DOM.gameSettingsClose().addEventListener('click', closeGameSettings);
   DOM.gameSettingsOverlay().addEventListener('click', closeGameSettings);
   DOM.btnSaveUser().addEventListener('click', saveUserProfile);
+  const btnOpenAppEl = DOM.btnOpenUserAppearance();
+  if (btnOpenAppEl) btnOpenAppEl.addEventListener('click', openUserAppearanceModal);
+  const btnSaveAppEl = DOM.btnSaveUserAppearance();
+  if (btnSaveAppEl) btnSaveAppEl.addEventListener('click', saveUserAppearance);
+  const btnResetAppEl = DOM.btnResetUserAppearance();
+  if (btnResetAppEl) btnResetAppEl.addEventListener('click', resetUserAppearanceForm);
+  const btnCancelAppEl = DOM.btnCancelUserAppearance();
+  if (btnCancelAppEl) btnCancelAppEl.addEventListener('click', closeUserAppearanceModal);
+  const appCloseEl = DOM.userAppearanceModalClose();
+  if (appCloseEl) appCloseEl.addEventListener('click', closeUserAppearanceModal);
+  const appOverlayEl = DOM.userAppearanceModalOverlay();
+  if (appOverlayEl) appOverlayEl.addEventListener('click', closeUserAppearanceModal);
   DOM.btnNewUser().addEventListener('click', createNewUser);
   DOM.btnDeleteUser().addEventListener('click', deleteActiveUser);
   DOM.btnUploadAvatar().addEventListener('click', () => DOM.userAvatarFile().click());
@@ -1167,20 +1196,213 @@ function closeSettings() {
 
 // ============ 游戏设置弹窗 ============
 
-async function openGameSettings() {
-  // 加载所有用户
+let _appearanceOptionsPromise = null;
+
+async function ensureUserAppearanceOptions() {
+  const grid = DOM.userAppearanceGrid();
+  if (Array.isArray(AppState.userAppearanceSchema) && grid && grid.querySelector('select[data-attr-key]')) {
+    return AppState.userAppearanceSchema;
+  }
+  if (!_appearanceOptionsPromise) {
+    _appearanceOptionsPromise = UserAPI.getAppearanceOptions()
+      .then(res => (res && Array.isArray(res.fields) ? res.fields : []))
+      .catch(() => []);
+  }
+  const fields = await _appearanceOptionsPromise;
+  _appearanceOptionsPromise = null;
+  AppState.userAppearanceSchema = fields;
+  renderUserAppearanceForm(fields);
+  return fields;
+}
+
+function renderUserAppearanceForm(fields) {
+  const grid = DOM.userAppearanceGrid();
+  if (!grid || !Array.isArray(fields) || !fields.length) return;
+  if (grid.querySelector('select[data-attr-key]')) return;
+  grid.innerHTML = fields.map(f => {
+    const opts = (f.options || []).map(o =>
+      `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`
+    ).join('');
+    return `
+      <div class="form-group">
+        <label for="userAttr_${escapeHtml(f.key)}">${escapeHtml(f.label)}</label>
+        <select class="setting-select" id="userAttr_${escapeHtml(f.key)}" data-attr-key="${escapeHtml(f.key)}">
+          <option value="">${escapeHtml(f.placeholder || '未设置')}</option>
+          ${opts}
+        </select>
+      </div>
+    `;
+  }).join('');
+  grid.addEventListener('change', (e) => {
+    const sel = e.target;
+    if (sel && sel.dataset && sel.dataset.attrKey === 'gender' && sel.value === 'boy') {
+      const cupSel = grid.querySelector('select[data-attr-key="cup"]');
+      if (cupSel && !cupSel.value) cupSel.value = 'none';
+    }
+    updateUserAppearanceTagsPreview();
+  });
+}
+
+function updateUserAppearanceTagsPreview(appearanceObj) {
+  const box = DOM.userAppearanceTagsPreview();
+  if (!box) return;
+  const app = appearanceObj !== undefined ? (appearanceObj || {}) : (readUserAppearanceForm() || {});
+  const tags = [];
+  if (app.gender) tags.push(`${app.race || 'human'}_${app.gender}`);
+  for (const k of ['age', 'hair_color', 'hair_length', 'hair_style', 'bangs', 'eye_color', 'height', 'body', 'cup', 'top', 'bottom']) {
+    if (app[k]) tags.push(app[k]);
+  }
+  box.textContent = tags.length
+    ? `名册英文标签：${tags.join(', ')}`
+    : '未设置外貌特性（不会写入角色名册）';
+}
+
+function fillUserAppearanceForm(appearance) {
+  const grid = DOM.userAppearanceGrid();
+  const app = (appearance && typeof appearance === 'object') ? appearance : {};
+  if (grid) {
+    grid.querySelectorAll('select[data-attr-key]').forEach(sel => {
+      const k = sel.dataset.attrKey;
+      sel.value = app[k] || '';
+    });
+  }
+  updateUserAppearanceTagsPreview(app);
+}
+
+function readUserAppearanceForm() {
+  const grid = DOM.userAppearanceGrid();
+  if (!grid) return undefined;
+  const selects = grid.querySelectorAll('select[data-attr-key]');
+  if (!selects.length) return undefined;
+  const out = {};
+  selects.forEach(sel => {
+    const val = (sel.value || '').trim();
+    if (val) out[sel.dataset.attrKey] = val;
+  });
+  return out;
+}
+
+function resetUserAppearanceForm() {
+  const grid = DOM.userAppearanceGrid();
+  if (grid) {
+    grid.querySelectorAll('select[data-attr-key]').forEach(sel => { sel.value = ''; });
+  }
+  updateUserAppearanceTagsPreview({});
+}
+
+function getCurrentSaveContext() {
+  const ctx = {};
+  if (AppState.currentConversation && AppState.currentConversation.id) {
+    ctx.conversation_id = AppState.currentConversation.id;
+  }
+  const sid = (typeof getCurrentSaveId === 'function') ? getCurrentSaveId() : '';
+  if (sid) ctx.save_id = sid;
+  return ctx;
+}
+
+function formatUserAppearanceSummary(appearance) {
+  const app = (appearance && typeof appearance === 'object') ? appearance : {};
+  const schema = Array.isArray(AppState.userAppearanceSchema) ? AppState.userAppearanceSchema : [];
+  const parts = [];
+  if (schema.length) {
+    for (const f of schema) {
+      const val = app[f.key];
+      if (!val) continue;
+      const opt = (f.options || []).find(o => o.value === val);
+      parts.push(opt ? opt.label : val);
+    }
+  } else {
+    for (const v of Object.values(app)) {
+      if (v) parts.push(String(v));
+    }
+  }
+  return parts.length ? parts.join(' · ') : '未设定外貌';
+}
+
+function updateUserAppearanceSummary(appearance) {
+  const el = DOM.userAppearanceSummary();
+  if (!el) return;
+  el.textContent = formatUserAppearanceSummary(appearance);
+}
+
+async function openUserAppearanceModal() {
+  await ensureUserAppearanceOptions();
+  const user = (AppState.allUsers || []).find(u => u.id === AppState.editingUserId) || AppState.userProfile || {};
+  const displayName = (
+    (DOM.personaNameInp() && DOM.personaNameInp().value)
+    || user.persona_name
+    || (DOM.userNameInp() && DOM.userNameInp().value)
+    || user.name
+    || '我'
+  ).trim();
+  const titleEl = DOM.userAppearanceModalTitle();
+  if (titleEl) titleEl.textContent = `外貌设定 · ${displayName}`;
+  fillUserAppearanceForm(user.appearance || {});
+  const modal = DOM.userAppearanceModal();
+  if (modal) modal.classList.remove('hidden');
+}
+
+function closeUserAppearanceModal() {
+  const modal = DOM.userAppearanceModal();
+  if (modal) modal.classList.add('hidden');
+}
+
+async function saveUserAppearance() {
   try {
-    const users = await UserAPI.list();
-    AppState.allUsers = users;
-    const active = users.find(u => u.is_active) || users[0] || { id: 0, name: '我', avatar: '', intro: '' };
+    const appearance = readUserAppearanceForm();
+    if (appearance === undefined) return;
+    const targetId = AppState.editingUserId || (AppState.userProfile && AppState.userProfile.id);
+    if (!targetId) {
+      showToast('请先保存或选择一个用户角色', 'warning');
+      return;
+    }
+    const updated = await UserAPI.update(targetId, { appearance, ...getCurrentSaveContext() });
+    if (updated) {
+      const idx = (AppState.allUsers || []).findIndex(u => Number(u.id) === Number(updated.id));
+      if (idx >= 0) AppState.allUsers[idx] = updated;
+      if (updated.is_active) {
+        AppState.userProfile = updated;
+        notifyUserChanged(updated);
+      }
+      updateUserAppearanceSummary(updated.appearance || {});
+    }
+    if (AppState.currentConversation && typeof loadCharacterRoster === 'function') {
+      await loadCharacterRoster().catch(() => {});
+    }
+    closeUserAppearanceModal();
+    showToast('外貌设定已保存', 'success');
+  } catch (err) {
+    showToast('保存外貌失败: ' + err.message, 'error');
+  }
+}
+
+let _switchingUser = false;
+
+function notifyUserChanged(user) {
+  try {
+    window.dispatchEvent(new CustomEvent('aigal:user-changed', { detail: user || AppState.userProfile || null }));
+  } catch { /* ignore */ }
+}
+
+async function openGameSettings() {
+  // 加载所有用户与外貌下拉选项
+  try {
+    const [users] = await Promise.all([
+      UserAPI.list(),
+      ensureUserAppearanceOptions(),
+    ]);
+    AppState.allUsers = Array.isArray(users) ? users : [];
+    const active = AppState.allUsers.find(u => u.is_active) || AppState.allUsers[0] || { id: 0, name: '我', avatar: '', intro: '', appearance: {} };
     AppState.userProfile = active;
     AppState.editingUserId = active.id;
-    renderUserSwitcher();
+    renderUserSwitcher(active.id);
     fillUserForm(active);
+    notifyUserChanged(active);
   } catch { /* ignore */ }
 
   DOM.gameSettingsModal().classList.remove('hidden');
 }
+window.openGameSettings = openGameSettings;
 
 function closeGameSettings() {
   DOM.gameSettingsModal().classList.add('hidden');
@@ -1197,13 +1419,30 @@ function fillUserForm(user) {
   DOM.personaAvatarPreview().innerHTML = user.persona_avatar
     ? `<img src="${escapeHtml(user.persona_avatar)}" alt="">`
     : `<span>${escapeHtml((user.persona_name || '角').charAt(0))}</span>`;
+  fillUserAppearanceForm(user.appearance || {});
+  updateUserAppearanceSummary(user.appearance || {});
 }
 
-function renderUserSwitcher() {
+function renderUserSwitcher(selectedId) {
   const sel = DOM.userSwitcher();
-  sel.innerHTML = AppState.allUsers.map(u =>
-    `<option value="${u.id}" ${u.is_active ? 'selected' : ''}>${escapeHtml(u.name)} ${u.is_active ? '(当前)' : ''}</option>`
-  ).join('');
+  if (!sel) return;
+  const users = Array.isArray(AppState.allUsers) ? AppState.allUsers : [];
+  const active = users.find(u => u.is_active) || users[0];
+  const targetId = selectedId !== undefined && selectedId !== null
+    ? Number(selectedId)
+    : Number(AppState.editingUserId || (active && active.id) || 0);
+  sel.innerHTML = users.map(u => {
+    const isSel = Number(u.id) === targetId;
+    return `<option value="${u.id}" ${isSel ? 'selected' : ''}>${escapeHtml(u.name)}${u.is_active ? ' (当前)' : ''}</option>`;
+  }).join('');
+  if (targetId && users.some(u => Number(u.id) === targetId)) {
+    sel.value = String(targetId);
+  }
+  const btnDel = DOM.btnDeleteUser();
+  if (btnDel) {
+    btnDel.disabled = users.length <= 1;
+    btnDel.title = btnDel.disabled ? '至少保留一个用户角色' : '删除当前选中的用户角色';
+  }
 }
 
 async function saveUserProfile() {
@@ -1212,9 +1451,17 @@ async function saveUserProfile() {
       name: DOM.userNameInp().value.trim() || '我',
       intro: DOM.userIntroInp().value.trim(),
       persona_name: DOM.personaNameInp().value.trim(),
+      ...getCurrentSaveContext(),
     };
-    if (AppState.editingUserId && AppState.allUsers.find(u => u.id === AppState.editingUserId)) {
-      await UserAPI.update(AppState.editingUserId, data);
+    if (AppState.editingUserId && AppState.allUsers.find(u => Number(u.id) === Number(AppState.editingUserId))) {
+      const updated = await UserAPI.update(AppState.editingUserId, data);
+      if (updated && updated.is_active) {
+        AppState.userProfile = updated;
+        notifyUserChanged(updated);
+      }
+    }
+    if (AppState.currentConversation && typeof loadCharacterRoster === 'function') {
+      await loadCharacterRoster().catch(() => {});
     }
     showToast('已保存', 'success');
     await openGameSettings(); // refresh
@@ -1227,51 +1474,90 @@ async function createNewUser() {
   const name = prompt('输入新用户名：');
   if (!name || !name.trim()) return;
   try {
-    await UserAPI.create({ name: name.trim() });
+    const created = await UserAPI.create({ name: name.trim() });
+    if (created && created.id) {
+      await UserAPI.activate(created.id, {});
+    }
     await openGameSettings();
-    showToast('用户已创建', 'success');
+    showToast(`已创建并切换到「${created && created.name ? created.name : name.trim()}」`, 'success');
   } catch (err) {
     showToast('创建失败: ' + err.message, 'error');
   }
 }
 
 async function deleteActiveUser() {
-  const user = AppState.allUsers.find(u => u.id === AppState.editingUserId);
+  const users = Array.isArray(AppState.allUsers) ? AppState.allUsers : [];
+  const targetId = Number(AppState.editingUserId || (DOM.userSwitcher() && DOM.userSwitcher().value) || 0);
+  const user = users.find(u => Number(u.id) === targetId);
   if (!user) return;
-  if (user.is_active) { showToast('请先切换到其他用户再删除', 'warning'); return; }
-  if (!confirm(`确定删除用户「${user.name}」？`)) return;
+  if (users.length <= 1) {
+    showToast('至少保留一个用户角色，无法删除最后一个用户', 'warning');
+    return;
+  }
+  const fallback = users.find(u => Number(u.id) !== Number(user.id));
+  const msg = user.is_active && fallback
+    ? `确定删除当前用户「${user.name}」吗？删除后将自动切换到「${fallback.name}」。`
+    : `确定删除用户「${user.name}」？`;
+  if (!confirm(msg)) return;
   try {
-    await UserAPI.delete(user.id);
+    const res = await UserAPI.delete(user.id, getCurrentSaveContext());
     await openGameSettings();
-    showToast('已删除', 'success');
+    if (user.is_active && AppState.currentConversation && typeof loadConversation === 'function') {
+      try { await loadConversation(AppState.currentConversation.id); } catch (e) { console.warn('[DeleteUser] reload conversation failed:', e); }
+    }
+    const nextName = res && res.active_user && res.active_user.name;
+    showToast(nextName ? `已删除「${user.name}」，已切换到「${nextName}」` : `已删除「${user.name}」`, 'success');
   } catch (err) {
     showToast('删除失败: ' + err.message, 'error');
   }
 }
 
 async function switchActiveUser() {
-  const id = parseInt(DOM.userSwitcher().value);
+  if (_switchingUser) return;
+  const sel = DOM.userSwitcher();
+  const id = Number(sel && sel.value);
   if (!id) return;
+  _switchingUser = true;
+  if (sel) sel.disabled = true;
   try {
-    const user = await UserAPI.activate(id);
+    const user = await UserAPI.activate(id, getCurrentSaveContext());
+    const freshUsers = await UserAPI.list().catch(() => null);
+    if (Array.isArray(freshUsers) && freshUsers.length) {
+      AppState.allUsers = freshUsers;
+    } else {
+      AppState.allUsers = (AppState.allUsers || []).map(u =>
+        Number(u.id) === Number(user.id) ? { ...user, is_active: 1 } : { ...u, is_active: 0 }
+      );
+    }
     AppState.userProfile = user;
+    AppState.editingUserId = user.id;
+    renderUserSwitcher(user.id);
+    fillUserForm(user);
+    notifyUserChanged(user);
 
-    // Reload current conversation with new user context
-    if (AppState.currentCharacter && AppState.currentConversation) {
-      await loadConversation(AppState.currentConversation.id);
-    } else if (AppState.currentCharacter) {
-      // Character selected but no conversation → auto-create
-      const result = await ConversationAPI.create({
-        character_id: AppState.currentCharacter.id,
-      });
-      if (result.save_id) AppState._currentSaveId = result.save_id;
-      AppState.conversations = await ConversationAPI.list();
-      await loadConversation(result.id);
+    // Reload current conversation with new user context (activation already succeeded)
+    try {
+      if (AppState.currentConversation) {
+        await loadConversation(AppState.currentConversation.id);
+      } else if (AppState.currentCharacter) {
+        const result = await ConversationAPI.create({
+          character_id: AppState.currentCharacter.id,
+        });
+        if (result.save_id) AppState._currentSaveId = result.save_id;
+        AppState.conversations = await ConversationAPI.list();
+        await loadConversation(result.id);
+      }
+    } catch (reloadErr) {
+      console.warn('[SwitchUser] reload conversation failed:', reloadErr);
     }
 
     showToast(`已切换到「${user.name}」`, 'success');
   } catch (err) {
+    renderUserSwitcher(AppState.editingUserId);
     showToast('切换失败: ' + err.message, 'error');
+  } finally {
+    _switchingUser = false;
+    if (sel) sel.disabled = false;
   }
 }
 
@@ -1281,7 +1567,14 @@ async function handleAvatarUpload() {
   if (!AppState.editingUserId) { showToast('请先保存用户', 'warning'); return; }
   try {
     const user = await UserAPI.uploadAvatar(AppState.editingUserId, file);
-    AppState.userProfile = user;
+    if (user && user.id) {
+      const idx = (AppState.allUsers || []).findIndex(u => Number(u.id) === Number(user.id));
+      if (idx >= 0) AppState.allUsers[idx] = user;
+      if (user.is_active) {
+        AppState.userProfile = user;
+        notifyUserChanged(user);
+      }
+    }
     DOM.userAvatarPreview().innerHTML = `<img src="${escapeHtml(user.avatar)}" alt="">`;
     showToast('头像已上传', 'success');
   } catch (err) {
@@ -1296,7 +1589,14 @@ async function handlePersonaAvatarUpload() {
   if (!AppState.editingUserId) { showToast('请先保存用户', 'warning'); return; }
   try {
     const user = await UserAPI.uploadPersonaAvatar(AppState.editingUserId, file);
-    AppState.userProfile = user;
+    if (user && user.id) {
+      const idx = (AppState.allUsers || []).findIndex(u => Number(u.id) === Number(user.id));
+      if (idx >= 0) AppState.allUsers[idx] = user;
+      if (user.is_active) {
+        AppState.userProfile = user;
+        notifyUserChanged(user);
+      }
+    }
     DOM.personaAvatarPreview().innerHTML = `<img src="${escapeHtml(user.persona_avatar)}" alt="">`;
     showToast('扮演角色头像已上传', 'success');
   } catch (err) {
@@ -2593,6 +2893,8 @@ function renderAIBlock(formatted, fallbackText, timeStr, isHidden) {
   // 新格式：segments 数组
   if (formatted && formatted.segments && Array.isArray(formatted.segments) && formatted.segments.length > 0) {
     let dialogSide = 'left'; // 交替左右
+    // 正文尾部扫出的选项行（兜底通道）：正式通道 formatted.actions 存在时不再渲染。
+    let tailActionLines = [];
     formatted.segments.forEach(seg => {
       seg.text = stripThink(seg.text || '');
       if (seg.type === 'story') {
@@ -2630,7 +2932,12 @@ function renderAIBlock(formatted, fallbackText, timeStr, isHidden) {
           }
           const finalText = lines.join('\n').trim();
           if (finalText) parts.push(formatNarrationText(finalText));
-          if (actionLines.length > 0) parts.push(renderActionButtons(actionLines));
+          // ⚠️ 同一轮只允许渲染**一个**选项菜单（2026-12-09 修复「8 个按钮」）。
+          // 正文尾部扫出的 actionLines 与 formatted.actions 是同一批选项的两个通道：
+          // 主 AI 违反契约把 `--N、` 写进正文时，服务端另起的 `### actions` 段又给一遍，
+          // 两条通道各渲染一次就是 4 + 4 = 8 个按钮（实测：AI-GAL2_test 20261209 会话第 2/4 轮）。
+          // 正式通道 formatted.actions 优先；它没有时才用正文尾部扫出的兜底。
+          if (actionLines.length > 0) tailActionLines = actionLines;
         }
       } else if (seg.type === 'dialog') {
         parts.push(renderDialogueBlock(seg, dialogSide));
@@ -2639,6 +2946,8 @@ function renderAIBlock(formatted, fallbackText, timeStr, isHidden) {
     });
     if (formatted.actions && Array.isArray(formatted.actions) && formatted.actions.length > 0) {
       parts.push(renderActionButtons(formatted.actions));
+    } else if (tailActionLines.length > 0) {
+      parts.push(renderActionButtons(tailActionLines));
     }
   } else {
     // 无 segments → 回退渲染 fullText / text / fallbackText
@@ -5191,6 +5500,8 @@ async function runGenerationTurn(opts = {}) {
   const rollRate = (opts.rollRate === null || opts.rollRate === undefined) ? null : opts.rollRate;
 
   AppState.isGenerating = true;
+  // 新一轮创建即作废旧代回调：即便上一代还在等待 SSE EOF，也不能再改新占位楼层。
+  AppState.generationSeq++;
   setGeneratingUI(true);
   updateSendButton();
 
@@ -5231,7 +5542,7 @@ async function runGenerationTurn(opts = {}) {
 
   // 流式内容区域（简单文本显示，不受 Gal Game 风格影响）
   aiMsgDiv.innerHTML = `
-    <div class="narration-text ai-streaming">
+    <div class="narration-text ai-streaming is-empty">
       <div class="typing-indicator"><span></span><span></span><span></span></div>
     </div>
     <div class="ai-time"></div>
@@ -5239,12 +5550,26 @@ async function runGenerationTurn(opts = {}) {
   DOM.messagesArea().appendChild(aiMsgDiv);
   scrollToBottom();
 
-  // 流式累积文本
+  // 流式累积文本：普通 token 仍只累积、不显示；story_delta 才是唯一实时正文通道。
   let streamText = '';
   let isStreaming = true;
   // 本次生成的序号 + 一个"我已被取代"的判定（见 AppState.generationSeq 的注释）
-  const genToken = ++AppState.generationSeq;
+  const genToken = AppState.generationSeq;
   const isStale = () => genToken !== AppState.generationSeq;
+  const conversationId = AppState.currentConversation.id;
+  const storyStream = {
+    genToken,
+    conversationId,
+    turn: currentRound,
+    text: '',
+    element: aiMsgDiv,
+    formatted: {},
+    message: null,
+    messageId: null,
+    settled: false,
+    updatedAt: Date.now(),
+  };
+  AppState.streamStory = storyStream;
 
   try {
     await ChatAPI.stream(
@@ -5257,6 +5582,19 @@ async function runGenerationTurn(opts = {}) {
         // 开关关闭时一律不带：不请求判定（后端也会再拦一次，双保险）。
         rollFromOption: (!isRollEnabled() || regenerate) ? false : rollFromOption,
         rollRate: (!isRollEnabled() || regenerate) ? null : rollRate,
+        waitsForMedia: () => !isStale() && storyStream.formatted.imagePending === true,
+        onStoryDelta: (data) => {
+          if (isStale() || storyStream.settled) return;
+          appendTurnStoryDelta(storyStream, data);
+        },
+        onStoryReset: () => {
+          if (isStale() || storyStream.settled) return;
+          resetTurnStreamStory(storyStream);
+        },
+        onMediaReady: (data) => {
+          if (isStale()) return;
+          applyTurnMediaReady(storyStream, data);
+        },
         onRollResult: (info) => {
           if (isStale()) return;
           // 判定已出：把"故事生成中……"提示条换成上一段的成败。
@@ -5296,7 +5634,29 @@ async function runGenerationTurn(opts = {}) {
           // content:'' + formatted:{segments:[]}。onDone 在 onError 之后执行，若照渲染就会把
           // 刚刚显示的错误信息覆盖成一块空白（只有时间戳、无正文，vn-shell 反解 0 段 → 画面空白）。
           // 因此：失败载荷一律不渲染成正文块，只显示原因，也不写入 AppState。
-          const fmtObj = (result.formatted && typeof result.formatted === 'object') ? result.formatted : null;
+          const rawFormatted = typeof result.formatted === 'string' ? (() => {
+            try { return JSON.parse(result.formatted); } catch { return null; }
+          })() : result.formatted;
+          const fmtObj = rawFormatted && typeof rawFormatted === 'object' ? rawFormatted : null;
+          if (fmtObj) {
+            // done 是正文/状态的最终权威结果；只保留它到达前已收到的后台媒体局部快照。
+            for (const key of ['images', 'image', 'cg', 'portrait', 'portraits']) {
+              if (storyStream.formatted[key] !== undefined && fmtObj[key] === undefined) fmtObj[key] = storyStream.formatted[key];
+            }
+            if (fmtObj.imagePending !== undefined) storyStream.formatted.imagePending = !!fmtObj.imagePending;
+            result.formatted = fmtObj;
+          }
+          // done 已给出正文权威快照：先解除 SSE 等待，避免为了后台媒体无限延长连接。
+          // 常驻画廊轮询仍会兜住迟到图片；后续 media_ready 只做局部合并。
+          storyStream.message = {
+            id: result.id,
+            role: 'assistant',
+            content: result.content,
+            formatted: result.formatted,
+            hidden: 0,
+            created_at: new Date().toISOString(),
+          };
+          storyStream.messageId = result.id || storyStream.messageId;
           const hasSegs = !!(fmtObj && Array.isArray(fmtObj.segments) && fmtObj.segments.length > 0);
           const hasText = !!((result.content && String(result.content).trim()) || (fmtObj && fmtObj.text && String(fmtObj.text).trim()));
           if (result.error || result.failed || (!hasSegs && !hasText)) {
@@ -5304,6 +5664,9 @@ async function runGenerationTurn(opts = {}) {
               || '主AI没有返回任何内容，本轮未生成（常见原因：思考模式占满 token、中转/供应商异常）。请重试。';
             aiMsgDiv.dataset.failed = '1';
             aiMsgDiv.innerHTML = `<div class="narration-text" style="color:#DC143C;">生成出错: ${escapeHtml(failMsg)}</div>`;
+            storyStream.settled = true;
+            storyStream.text = '';
+            if (AppState.streamStory === storyStream) AppState.streamStory = null;
             isStreaming = false;
             try { showToast(failMsg, 'error'); } catch (e) { /* toast 非关键 */ }
             console.warn('[Stream] 本轮失败，未渲染正文:', failMsg);
@@ -5346,15 +5709,11 @@ async function runGenerationTurn(opts = {}) {
           // 更新消息 ID 为真实 ID
           aiMsgDiv.dataset.id = result.id;
 
-          // 更新 app state
-          AppState.messages.push({
-            id: result.id,
-            role: 'assistant',
-            content: result.content,
-            formatted: result.formatted,
-            hidden: 0,
-            created_at: new Date().toISOString(),
-          });
+          // 更新 app state：复用 done 时建立的同一条消息对象，后续 media_ready 原地合并即可。
+          storyStream.settled = true;
+          storyStream.text = '';
+          if (AppState.streamStory === storyStream) AppState.streamStory = null;
+          AppState.messages.push(storyStream.message);
           // 限制内存中消息数量，防止超长对话导致浏览器内存溢出
           const MAX_MEMORY_MSGS = 500;
           if (AppState.messages.length > MAX_MEMORY_MSGS) {
@@ -5385,11 +5744,18 @@ async function runGenerationTurn(opts = {}) {
         },
         onError: (error) => {
           if (isStale()) { isStreaming = false; return; }
+          aiMsgDiv.dataset.failed = '1';
           aiMsgDiv.innerHTML = `<div class="narration-text" style="color: #DC143C;">生成出错: ${escapeHtml(error)}</div>`;
+          storyStream.settled = true;
+          storyStream.text = '';
+          if (AppState.streamStory === storyStream) AppState.streamStory = null;
           isStreaming = false;
         },
         onAborted: () => {
           isStreaming = false;
+          storyStream.settled = true;
+          storyStream.text = '';
+          if (AppState.streamStory === storyStream) AppState.streamStory = null;
           // 用户点了「停止」：这一轮没有落库，别在剧情里留红色报错块。
           // 若已被新一轮取代（停止后又立刻重发），连提示都不要弹，元素也已经不属于这一轮了。
           if (isStale()) return;
@@ -5411,7 +5777,11 @@ async function runGenerationTurn(opts = {}) {
       aiMsgDiv.innerHTML = `<div class="narration-text" style="color: #DC143C;">发送失败: ${escapeHtml(err.message)}</div>`;
     }
   } finally {
-    // ⚠️ 只有"当前这一代"才允许清状态：「停止」会立刻把 isGenerating 置 false 并允许用户马上再发，
+    if (!storyStream.settled) {
+      storyStream.settled = true;
+      if (AppState.streamStory === storyStream) AppState.streamStory = null;
+    }
+    // ⚠️ 只有"当前这一代"才允许清状态：「停止」会立刻把 isGenerating 置 false 并允许用户马上重发，
     //    上一条流的 finally 若照旧清，就会把新一轮的生成中 UI（沙漏 + 提示条）抹掉。
     if (!isStale()) {
       AppState.isGenerating = false;
@@ -5420,6 +5790,101 @@ async function runGenerationTurn(opts = {}) {
     }
     scrollToBottom();
   }
+}
+
+/**
+ * story_delta 的临时正文只以纯文本显示：不解析 Markdown、不执行 XML/HTML、不触发状态栏/TTS。
+ * done 的权威结果到达后仍走 renderAIBlock，所以这里不用复制正式渲染器的复杂规则。
+ */
+function renderStreamStoryText(text) {
+  const source = String(text == null ? '' : text);
+  if (!source) return '';
+  const parts = source.split(/\r?\n/);
+  const html = parts.map((line) => {
+    const value = line.trim();
+    if (/^[-–—*=]{3,}$/.test(value)) return '<hr class="stream-story-divider">';
+    const safe = escapeHtml(line).replace(/ {2,}/g, spaces => '&nbsp;'.repeat(spaces.length));
+    return '<p class="narration-text">' + (safe || '<br>') + '</p>';
+  }).join('');
+  return '<div class="stream-story-text">' + html + '</div>';
+}
+
+function resetTurnStreamStory(entry) {
+  if (!entry || entry.settled) return;
+  entry.text = '';
+  entry.updatedAt = Date.now();
+  AppState.streamStory = entry;
+  if (entry.element && entry.element.isConnected && !entry.element.querySelector('.typing-indicator')) {
+    entry.element.innerHTML = '<div class="narration-text ai-streaming"></div><div class="ai-time"></div>';
+  }
+}
+
+function appendTurnStoryDelta(entry, data) {
+  if (!entry || entry.settled || !data || typeof data !== 'object') return;
+  const turn = data.turn === undefined || data.turn === null ? null : Number(data.turn);
+  if (turn !== null && Number.isFinite(turn) && entry.turn !== null && entry.turn !== turn) {
+    console.warn('[Stream] 忽略轮号不匹配的 story_delta:', turn, 'current=', entry.turn);
+    return;
+  }
+  if (data.reset === true) resetTurnStreamStory(entry);
+  const delta = data.delta !== undefined ? data.delta : (data.text !== undefined ? data.text : data.content);
+  if (delta === undefined || delta === null || String(delta) === '') return;
+  if (entry.turn === null) entry.turn = turn;
+  entry.text += String(delta);
+  entry.updatedAt = Date.now();
+  AppState.streamStory = entry;
+
+  const element = entry.element;
+  if (!element || !element.isConnected) return;
+  if (element.dataset.failed) return; // 错误/中止后的迟到增量不得覆盖错误提示
+  const body = element.querySelector('.narration-text.ai-streaming');
+  if (!body) return;
+  body.classList.remove('is-empty');
+  body.innerHTML = renderStreamStoryText(entry.text);
+}
+
+function applyTurnMediaReady(entry, data) {
+  // settled 只冻结临时正文；done 之后仍允许同一消息接收后台媒体快照。
+  if (!entry || !data || typeof data !== 'object') return;
+  const turn = data.turn === undefined || data.turn === null ? null : Number(data.turn);
+  if (turn !== null && Number.isFinite(turn) && entry.turn !== null && entry.turn !== turn) {
+    console.warn('[Stream] 忽略轮号不匹配的 media_ready:', turn, 'current=', entry.turn);
+    return;
+  }
+  if (data.message_id !== undefined && data.message_id !== null && data.message_id !== '') entry.messageId = data.message_id;
+
+  // 只合并媒体相关字段：绝不用这个局部事件替换正文、分段或状态。
+  const mediaFields = ['imagePending', 'images', 'image', 'cg', 'portrait', 'portraits'];
+  for (const key of mediaFields) {
+    if (data[key] !== undefined) entry.formatted[key] = data[key];
+  }
+  if (data.formatted && typeof data.formatted === 'object') {
+    for (const key of mediaFields) {
+      if (data.formatted[key] !== undefined) entry.formatted[key] = data.formatted[key];
+    }
+  }
+
+  if (entry.message) {
+    const target = entry.message;
+    if (entry.messageId) target.id = entry.messageId;
+    if (entry.formatted.imagePending === false) {
+      delete target.formatted.imagePending;
+      // 后台明确结束且没有图片时，清掉同轮的旧临时字段，避免误用上一张图。
+      delete target.formatted.images;
+      delete target.formatted.image;
+      delete target.formatted.cg;
+      delete target.formatted.portrait;
+      delete target.formatted.portraits;
+    } else {
+      if (entry.formatted.imagePending !== undefined) target.formatted.imagePending = entry.formatted.imagePending;
+      for (const key of ['images', 'image', 'cg', 'portrait', 'portraits']) {
+        if (entry.formatted[key] !== undefined) target.formatted[key] = entry.formatted[key];
+      }
+    }
+  }
+
+  // 常驻画廊轮询既补 SSE 漏帧，也负责把后台 CG 真正推上舞台。
+  startGalleryPoll(1500);
 }
 
 // ============ 生成中提示（沙漏光标 + 「故事生成中……」） ============
@@ -8963,6 +9428,15 @@ function updateSendButton() {
  *    老实现按 stream_id 中止等于没发（400），「停止」按钮其实一直没生效。
  */
 async function abortGeneration() {
+  // 先立即使本代回调失效，再发中止请求；网络慢也不能让旧增量继续改 UI。
+  AppState.generationSeq++;
+  AppState.isGenerating = false;
+  if (AppState.streamStory) {
+    AppState.streamStory.settled = true;
+    AppState.streamStory = null;
+  }
+  setGeneratingUI(false);
+  updateSendButton();
   try {
     showToast('正在中止...', 'warning', 2000);
     const cid = AppState.currentConversation && AppState.currentConversation.id;
@@ -8970,9 +9444,6 @@ async function abortGeneration() {
   } catch (err) {
     console.error('[Abort] 失败:', err);
   }
-  AppState.isGenerating = false;
-  setGeneratingUI(false);
-  updateSendButton();
 }
 
 function autoResizeInput() {
@@ -10803,6 +11274,143 @@ function effectiveApiSettings(s) {
   };
 }
 
+// ============ Agent 技能（Skill） ============
+// 技能是一份 SKILL.md 规则文本：勾选后由服务端拼进剧情子代理的系统提示词，
+// 用来规范它在生图时写的提示词。默认不勾 —— 只有确实用对应模型（如 MOSS）时才建议开。
+// 技能列表缓存成一个 Promise：三个生图设置界面都读它，避免重复请求。
+let _installedSkillsPromise = null;
+function loadInstalledSkills(force) {
+  if (force || !_installedSkillsPromise) {
+    _installedSkillsPromise = SkillsAPI.list()
+      .then((r) => (r && Array.isArray(r.skills) ? r.skills : []))
+      .catch((err) => {
+        console.warn('[Skills] 读取技能列表失败:', err && err.message);
+        return [];
+      });
+  }
+  return _installedSkillsPromise;
+}
+
+/** 把 image_settings.prompt_skills（JSON 数组字符串）解析成 id 数组 */
+function parsePromptSkillIds(raw) {
+  if (Array.isArray(raw)) return raw.map(v => String(v || '').trim()).filter(Boolean);
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return [];
+  try {
+    const arr = JSON.parse(s);
+    if (Array.isArray(arr)) return arr.map(v => String(v || '').trim()).filter(Boolean);
+  } catch (e) { /* 不是 JSON：按单个 id 兜底 */ }
+  return [s];
+}
+
+/** 读当前界面里勾选的技能 id（root 限定范围，避免三个界面互相串） */
+function collectPromptSkills(root) {
+  const scope = root || document;
+  return Array.prototype.slice.call(scope.querySelectorAll('.prompt-skill-cb'))
+    .filter(el => el.checked)
+    .map(el => String(el.value || '').trim())
+    .filter(Boolean);
+}
+
+/** 生图模型是否看起来是 MOSS / Anima —— 决定「提示勾哪个技能」 */
+function isMossImageModel(model) {
+  return /moss/i.test(String(model || ''));
+}
+function isAnimaImageModel(model) {
+  return /anima/i.test(String(model || ''));
+}
+
+/**
+ * 「该勾哪个技能」的提示。
+ * MOSS 与 Anima 技能是**二选一**关系：一个按 MOSS 编码器的行为写，一个按 Anima 的
+ * booru tag / 自然语言规则写，同时启用会互相打架。
+ */
+function promptSkillHintHtml(model) {
+  const m = String(model || '');
+  if (isMossImageModel(m)) {
+    return '当前生图模型看起来是 <b>MOSS（MOSS-Image）</b> —— <b style="color:var(--text-accent)">建议勾选 MOSS 提示词技能</b>，按规范写出的提示词能明显提升画质与构图稳定性。与 Anima 技能<b>二选一</b>。';
+  }
+  if (isAnimaImageModel(m)) {
+    return '当前生图模型看起来是 <b>Anima</b> —— <b style="color:var(--text-accent)">建议勾选 Anima 提示词技能</b>，按 Anima 的 tag / 自然语言规则写提示词效果更好。与 MOSS 技能<b>二选一</b>。';
+  }
+  return '提示：当生图模型为 <b>MOSS（MOSS-Image）</b> 时勾 MOSS 技能；为 <b>Anima</b> 时勾 Anima 技能。两个技能<b>只能勾一个</b>（同时启用会互相打架）；其它模型可以不勾。';
+}
+
+/** 生图设置里的「提示词技能」勾选区（三个界面共用同一份 HTML） */
+function imagePromptSkillSectionHtml(settings, installed) {
+  const s = settings || {};
+  // 二选一：历史值里若存了多个，只回显第一个
+  const selected = parsePromptSkillIds(s.prompt_skills).slice(0, 1);
+  const list = Array.isArray(installed) ? installed : [];
+  const rows = list.length
+    ? list.map((k) => {
+      const checked = selected.indexOf(k.id) >= 0;
+      const kb = k.size ? Math.max(1, Math.round(k.size / 1024)) : 0;
+      const meta = [
+        k.version ? ('v' + k.version) : '',
+        kb ? (kb + ' KB') : '',
+        k.license || '',
+        k.fits ? (k.fits + ' 专用') : '',
+        k.bundled ? '内置' : '已安装',
+      ].filter(Boolean).join(' · ');
+      return `<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-weight:normal;cursor:pointer">
+        <input type="checkbox" class="prompt-skill-cb" value="${escapeHtml(k.id)}" data-skill-size="${k.size || 0}" ${checked ? 'checked' : ''} style="margin-top:3px">
+        <span style="flex:1;min-width:0">
+          <b>${escapeHtml(k.title || k.name || k.id)}</b>
+          <small style="display:block;color:var(--text-muted);font-size:12px">${escapeHtml(meta)}</small>
+          <small style="display:block;color:var(--text-muted);font-size:12px;margin-top:2px;line-height:1.5">${escapeHtml(k.description || '')}</small>
+        </span>
+      </label>`;
+    }).join('')
+    : '<small style="color:var(--text-muted);display:block;margin:6px 0">尚未安装任何技能 —— 到「设置 → Agent 技能」安装（支持 GitHub 地址或 SKILL.md 直链）。</small>';
+  return `
+    <hr style="border-color:var(--glass-border);margin:16px 0">
+    <h5 style="margin:0 0 8px 0;color:var(--text-accent)">🧠 生图提示词技能（二选一 · 默认不勾）</h5>
+    <div class="prompt-skill-hint" data-fallback-model="${escapeHtml(s.api_model || '')}" style="font-size:12px;color:var(--text-muted);line-height:1.6;margin-bottom:6px">${promptSkillHintHtml(s.api_model)}</div>
+    ${rows}
+    <small style="color:var(--text-muted);display:block;margin-top:6px;font-size:12px;line-height:1.5">MOSS 与 Anima 技能<b>只能勾一个</b>（勾另一个会自动取消前一个），避免两套规则互相打架。勾选后，剧情子代理写生图提示词时会把该技能正文整段作为系统提示词参考（体积见上方标注），会占用上下文与 token；只在确实使用对应模型时开启。</small>
+  `;
+}
+
+/** 按当前模型输入实时更新「建议勾选」提示 */
+function updatePromptSkillHint(root, fallbackModel) {
+  const scope = root || document;
+  const hint = scope.querySelector('.prompt-skill-hint');
+  if (!hint) return;
+  let model = String(fallbackModel || hint.dataset.fallbackModel || '');
+  const sel = scope.querySelector('#apiModel');
+  if (sel) {
+    const custom = scope.querySelector('#apiModelCustom');
+    model = currentSelectValue(sel, custom) || model;
+  }
+  hint.innerHTML = promptSkillHintHtml(model);
+}
+
+/**
+ * MOSS / Anima 技能二选一：勾一个自动取消其它。
+ * 用 checkbox 而不是 radio，是为了保留「全部不勾」的默认态。
+ */
+function wirePromptSkillExclusive(root) {
+  const scope = root || document;
+  const boxes = Array.prototype.slice.call(scope.querySelectorAll('.prompt-skill-cb'));
+  boxes.forEach((box) => {
+    box.addEventListener('change', () => {
+      if (!box.checked) return;
+      boxes.forEach((other) => { if (other !== box) other.checked = false; });
+    });
+  });
+}
+
+/** 绑定模型控件的 change/input 以实时刷新提示（模型控件被引擎切换重建后要重新调用） */
+function wirePromptSkillHint(root, fallbackModel) {
+  const scope = root || document;
+  const sel = scope.querySelector('#apiModel');
+  const custom = scope.querySelector('#apiModelCustom');
+  if (sel) sel.addEventListener('change', () => updatePromptSkillHint(scope, fallbackModel));
+  if (custom) custom.addEventListener('input', () => updatePromptSkillHint(scope, fallbackModel));
+  updatePromptSkillHint(scope, fallbackModel);
+}
+
 function imageOpenAISettingsHtml(rawSettings) {
   // 生成「生图模型 + 提示词质量前缀 + 图片尺寸」三块控件 HTML
   // （OpenAI / Stability / anima-turbo-cg / NovelAI 共用，都是 API 端点式引擎）
@@ -11131,7 +11739,7 @@ function collectNovelAIParams(root) {
 // Generation params editor removed (built-in Anima engine uninstalled).
 
 function renderImageGenSettings() {
-  ImageAPI.get().then(s => {
+  Promise.all([ImageAPI.get(), loadInstalledSkills()]).then(([s, installed]) => {
     const mode = s.mode || 'anima';
     const eff = effectiveApiSettings(Object.assign({}, s, { mode }));
     DOM.imageGenSettings().innerHTML = `
@@ -11166,8 +11774,11 @@ function renderImageGenSettings() {
         <input type="password" id="apiKey" class="setting-input" value="${escapeHtml(eff.api_key)}">
         <div id="apiEngineFields">${imageOpenAISettingsHtml(Object.assign({}, s, { mode }))}</div>
       </div>
+      ${imagePromptSkillSectionHtml(Object.assign({}, s, { mode, api_model: eff.api_model }), installed)}
       <button class="btn btn-sm" id="btnSaveImageGenSettings" style="margin-top:8px">保存图像设置</button>
     `;
+
+    wirePromptSkillExclusive(DOM.imageGenSettings()); // 二选一：勾一个自动取消另一个
 
     DOM.imageGenSettings().querySelector('#genMode').addEventListener('change', (e) => {
       const v = e.target.value;
@@ -11182,9 +11793,11 @@ function renderImageGenSettings() {
         wireOpenAICustom(fields);
       }
       prefillApiFieldsForMode(DOM.imageGenSettings(), v, true, mode, outgoing); // 主动切引擎：存旧取新，引擎之间互不污染
+      wirePromptSkillHint(DOM.imageGenSettings()); // 模型控件已重建，重新绑定「MOSS 建议勾选」提示
     });
     wireOpenAICustom(DOM.imageGenSettings());
     prefillApiFieldsForMode(DOM.imageGenSettings(), mode);
+    wirePromptSkillHint(DOM.imageGenSettings(), eff.api_model);
 
     DOM.imageGenSettings().querySelector('#btnSaveImageGenSettings').addEventListener('click', async () => {
       const mode = DOM.imageGenSettings().querySelector('#genMode').value;
@@ -11197,6 +11810,7 @@ function renderImageGenSettings() {
         data.api_key = DOM.imageGenSettings().querySelector('#apiKey').value;
         Object.assign(data, resolveOpenAIValues(DOM.imageGenSettings()));
       }
+      data.prompt_skills = collectPromptSkills(DOM.imageGenSettings());
       try {
         await ImageAPI.update(data);
         showToast('图像设置已保存', 'success');
@@ -11484,7 +12098,7 @@ function openImageGenSettingsInPanel() {
   popup.innerHTML = '<h4 style="margin-bottom:10px">图像生成设置</h4><div id="imageSettingsContent"></div><button class="btn btn-sm" style="margin-top:8px" onclick="document.getElementById(\'imageSettingsPopup\').remove()">关闭</button>';
   document.body.appendChild(popup);
 
-  ImageAPI.get().then(s => {
+  Promise.all([ImageAPI.get(), loadInstalledSkills()]).then(([s, installed]) => {
     const div = popup.querySelector('#imageSettingsContent');
     const mode = s.mode || 'anima';
     const eff = effectiveApiSettings(Object.assign({}, s, { mode }));
@@ -11512,7 +12126,10 @@ function openImageGenSettingsInPanel() {
         <input type="text" id="apiUrl" class="setting-input" value="${escapeHtml(eff.api_url)}" placeholder="API URL">
         <input type="password" id="apiKey" class="setting-input" value="${escapeHtml(eff.api_key)}" placeholder="API Key" style="margin-top:4px">
         <div id="apiEngineFieldsPopup">${imageOpenAISettingsHtml(Object.assign({}, s, { mode }))}</div></div>
+      ${imagePromptSkillSectionHtml(Object.assign({}, s, { mode, api_model: eff.api_model }), installed)}
       <button class="btn btn-sm" id="btnSaveImgPopup" style="margin-top:8px">保存</button>`;
+
+    wirePromptSkillExclusive(div); // 二选一：勾一个自动取消另一个
 
     div.querySelector('#genMode').addEventListener('change', e => {
       div.querySelector('#comfyuiGroup').style.display = hasComfyGroup(e.target.value) ? 'block' : 'none';
@@ -11524,15 +12141,18 @@ function openImageGenSettingsInPanel() {
         wireOpenAICustom(fields);
       }
       prefillApiFieldsForMode(div, e.target.value, true, mode, outgoing); // 主动切引擎：存旧取新，引擎之间互不污染
+      wirePromptSkillHint(div); // 模型控件已重建，重新绑定「MOSS 建议勾选」提示
     });
     wireOpenAICustom(div);
     prefillApiFieldsForMode(div, mode);
+    wirePromptSkillHint(div, eff.api_model);
     div.querySelector('#btnSaveImgPopup').addEventListener('click', async () => {
       const m = div.querySelector('#genMode').value;
       const gm = div.querySelector('#genPromptMode').value;
       const d = { mode: m, gen_mode: gm };
       if (hasComfyGroup(m)) d.comfyui_url = div.querySelector('#comfyuiUrl').value;
       else { d.api_url = div.querySelector('#apiUrl').value; d.api_key = div.querySelector('#apiKey').value; Object.assign(d, resolveOpenAIValues(div)); }
+      d.prompt_skills = collectPromptSkills(div);
       try { await ImageAPI.update(d); showToast('图像设置已保存', 'success'); popup.remove(); }
       catch { showToast('保存失败', 'error'); }
     });
@@ -11748,7 +12368,7 @@ function bindMemoryAgentEvents() {
 function renderImageSettings() {
   const container = DOM.imageSettings();
 
-  ImageAPI.get().then(settings => {
+  Promise.all([ImageAPI.get(), loadInstalledSkills()]).then(([settings, installed]) => {
     const s = settings || {};
     const mode = s.mode || 'anima';
     const genMode = s.gen_mode || 'tag';
@@ -11777,6 +12397,7 @@ function renderImageSettings() {
         </select>
         <small style="color:var(--text-muted)">Tag模式：主AI和剧情子代理以 danbooru 标签组织提示词（SD/Pony/Illustrious）；Anima两层模式：Hard Tags 一行 + 空行 + 英文自然语言（Anima/Z-image）；纯自然语言模式：代码先抽标签拼接，再由剧情子代理改写成【不含任何标签】的英文散文后生图（Qwen-Image 2.1 等写实底模，可避免标签串导致的动漫画风）</small>
       </div>
+      ${imagePromptSkillSectionHtml(Object.assign({}, s, { mode, api_model: eff.api_model }), installed)}
       <div id="imageComfyuiGroup" style="display:${hasComfyGroup(mode) ? 'block' : 'none'}">
         <div class="setting-row" style="flex-direction:column;align-items:flex-start">
           <label>ComfyUI 服务器地址</label>
@@ -11895,6 +12516,8 @@ function renderImageSettings() {
       </div>
     `;
 
+    wirePromptSkillExclusive(container); // 二选一：勾一个自动取消另一个
+
     // 引擎模式切换时显示/隐藏对应设置
     const modeSelect = document.getElementById('imageMode');
     if (modeSelect) {
@@ -11915,10 +12538,12 @@ function renderImageSettings() {
           wireOpenAICustom(fields);
         }
         prefillApiFieldsForMode(container, v, true, mode, outgoing); // 主动切引擎：存旧取新，引擎之间互不污染
+        wirePromptSkillHint(container); // 模型控件已重建，重新绑定「MOSS 建议勾选」提示
       });
     }
     wireOpenAICustom(container);
     prefillApiFieldsForMode(container, mode);
+    wirePromptSkillHint(container, eff.api_model);
 
     // 保存按钮
     const saveBtn = document.getElementById('btnSaveImageSettings');
@@ -11941,6 +12566,7 @@ function renderImageSettings() {
             cg_workflow: document.getElementById('imageCGWorkflow')?.value.trim() || '',
             portrait_workflow: document.getElementById('imagePortraitWorkflow')?.value.trim() || '',
           };
+          data.prompt_skills = collectPromptSkills(container);
           if (hasComfyGroup(m)) {
             data.comfyui_url = document.getElementById('imageComfyuiUrl')?.value || 'http://127.0.0.1:8188';
           } else {
@@ -11980,6 +12606,7 @@ async function saveImageSettings() {
       cg_workflow: document.getElementById('imageCGWorkflow')?.value.trim() || '',
       portrait_workflow: document.getElementById('imagePortraitWorkflow')?.value.trim() || '',
     };
+    data.prompt_skills = collectPromptSkills(document);
     if (hasComfyGroup(mode)) {
       data.comfyui_url = document.getElementById('imageComfyuiUrl')?.value || 'http://127.0.0.1:8188';
     } else {
@@ -11993,6 +12620,106 @@ async function saveImageSettings() {
   } catch { /* ignore */ }
 }
 
+// ============ Agent 技能设置 ============
+
+/** 设置 → Agent 技能：列出已安装技能，支持从 GitHub / 直链安装、卸载用户安装项 */
+function renderSkillsSettings() {
+  const el = document.getElementById('skillsSettings');
+  if (!el) return;
+  el.innerHTML = '<div class="empty-hint">加载技能列表…</div>';
+  loadInstalledSkills().then((skills) => {
+    const rows = skills.length ? skills.map((k) => {
+      const meta = [
+        k.version ? ('v' + k.version) : '',
+        k.size ? (Math.max(1, Math.round(k.size / 1024)) + ' KB') : '',
+        k.license || '',
+        k.fits ? (k.fits + ' 专用') : '',
+        k.author ? ('by ' + k.author) : '',
+        k.bundled ? '内置' : '用户安装',
+      ].filter(Boolean).join(' · ');
+      const src = k.source
+        ? `<a href="${escapeHtml(k.source)}" target="_blank" rel="noopener noreferrer">${escapeHtml(String(k.source).replace(/^https?:\/\//, ''))}</a>`
+        : '（随包内置）';
+      return `<div style="border:1px solid var(--glass-border);border-radius:8px;padding:10px;margin-bottom:8px">
+        <div style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between">
+          <div style="min-width:0;flex:1">
+            <div><b>${escapeHtml(k.title || k.name || k.id)}</b> <small style="color:var(--text-muted)">${escapeHtml(k.id)}</small></div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${escapeHtml(meta)}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;line-height:1.5">${escapeHtml(k.description || '')}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px">来源：${src}</div>
+          </div>
+          ${k.canRemove
+            ? `<button class="btn btn-sm btn-danger" data-skill-remove="${escapeHtml(k.id)}" style="white-space:nowrap">卸载</button>`
+            : '<small style="color:var(--text-muted);white-space:nowrap">内置</small>'}
+        </div>
+      </div>`;
+    }).join('') : '<div class="empty-hint">还没有安装任何技能。</div>';
+    el.innerHTML = `
+      <p style="font-size:12px;color:var(--text-muted);line-height:1.6;margin:0 0 10px">
+        技能（Skill）是一份 <code>SKILL.md</code> 规则文本，不执行代码。安装后可在「图像生成」里勾选，
+        让剧情子代理在写生图提示词时参考它。生图的 MOSS / Anima 两个技能<b>二选一</b>（只能勾一个）。
+      </p>
+      <div class="form-group">
+        <label>安装技能</label>
+        <input type="text" id="skillInstallUrl" class="setting-input" placeholder="https://github.com/<owner>/<repo> 或 SKILL.md 直链">
+        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">
+          <button class="btn btn-sm" id="btnSkillInstall">安装 / 更新</button>
+          <span id="skillInstallStatus" style="font-size:12px;color:var(--text-muted)"></span>
+        </div>
+        <small style="color:var(--text-muted);display:block;margin-top:6px;line-height:1.5">
+          支持 GitHub 仓库地址（自动读取根目录 SKILL.md）与任意 SKILL.md 直链。安装/更新写入数据目录的 <code>skills</code> 文件夹；
+          卸载用户安装的技能不会删除随包内置的那份。
+        </small>
+      </div>
+      <h4 style="margin:14px 0 8px">已安装（${skills.length}）</h4>
+      ${rows}
+    `;
+
+    const urlEl = el.querySelector('#skillInstallUrl');
+    const statusEl = el.querySelector('#skillInstallStatus');
+    const installBtn = el.querySelector('#btnSkillInstall');
+    if (installBtn) installBtn.addEventListener('click', async () => {
+      const url = (urlEl && urlEl.value ? urlEl.value : '').trim();
+      if (!url) { showToast('请填写技能地址', 'warning'); return; }
+      installBtn.disabled = true;
+      const orig = installBtn.textContent;
+      installBtn.textContent = '安装中…';
+      if (statusEl) statusEl.textContent = '';
+      try {
+        const r = await SkillsAPI.install(url);
+        const installed = (r && r.skill) || {};
+        showToast('技能已安装：' + (installed.title || installed.id || ''), 'success');
+        _installedSkillsPromise = null;
+        renderSkillsSettings();
+        renderImageSettings(); // 让「图像生成」里的勾选框立刻出现
+      } catch (e) {
+        if (statusEl) statusEl.textContent = e.message || '安装失败';
+        showToast('安装失败：' + (e.message || '未知错误'), 'error');
+      } finally {
+        installBtn.disabled = false;
+        installBtn.textContent = orig;
+      }
+    });
+
+    Array.prototype.slice.call(el.querySelectorAll('[data-skill-remove]')).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-skill-remove');
+        if (!id || !confirm('卸载技能「' + id + '」？卸载后生图设置里的勾选会失效。')) return;
+        btn.disabled = true;
+        try {
+          await SkillsAPI.remove(id);
+          showToast('已卸载技能：' + id, 'success');
+          _installedSkillsPromise = null;
+          renderSkillsSettings();
+          renderImageSettings();
+        } catch (e) {
+          showToast('卸载失败：' + (e.message || '未知错误'), 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+  });
+}
 // ============ 斜杠指令处理 ============
 
 /**

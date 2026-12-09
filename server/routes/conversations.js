@@ -10,6 +10,8 @@ const { ROSTER_FILE } = require('../constants');
 const { applyWorldStateFromText, seedFromStateBlock } = require('../utils/jsonpatch');
 const savePaths = require('../savePaths');
 const brainStore = require('../utils/brainStore');
+const generation = require('../utils/generation');
+const { syncUserToRosterFile } = require('../utils/userAppearance');
 
 // Saves directory (writable data dir — 见 server/paths.js)
 const SAVES_DIR = require('../paths').SAVES_DIR;
@@ -229,9 +231,21 @@ module.exports = (db) => {
       }
     }
 
+    // Sync active user appearance tags into new save's character_roster.json and bind save to user_id
+    let activeUserId = null;
+    try {
+      const activeUser = db.prepare('SELECT * FROM user_profile WHERE is_active = 1 LIMIT 1').get();
+      if (activeUser) {
+        activeUserId = activeUser.id || null;
+        syncUserToRosterFile(savePath, activeUser);
+      }
+    } catch (e) {
+      console.error('[Conversation] User roster sync error:', e.message);
+    }
+
     // Auto-create save record (folder already created above)
-    db.prepare('INSERT INTO saves (id, conversation_id, character_id, save_path) VALUES (?, ?, ?, ?)')
-      .run(saveId, id, character_id || null, savePath);
+    db.prepare('INSERT INTO saves (id, conversation_id, character_id, save_path, user_id) VALUES (?, ?, ?, ?, ?)')
+      .run(saveId, id, character_id || null, savePath, activeUserId);
 
     res.status(201).json({ id, message: 'Conversation created', save_id: saveId });
   });
@@ -313,6 +327,8 @@ module.exports = (db) => {
 
   // Delete conversation (cascades to messages)
   router.delete('/:id', (req, res) => {
+    const save = db.prepare('SELECT save_path FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(req.params.id);
+    try { generation.invalidate({ conversationId: req.params.id }, save && save.save_path); } catch (err) { /* ignore */ }
     // Delete child records first (FK constraints)
     db.prepare('DELETE FROM saves WHERE conversation_id = ?').run(req.params.id);
     db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(req.params.id);
@@ -326,9 +342,11 @@ module.exports = (db) => {
   router.delete('/:id/messages', (req, res) => {
     const existing = db.prepare('SELECT * FROM conversations WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Conversation not found' });
+    const latestSave = db.prepare('SELECT save_path FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(req.params.id);
+    try { generation.invalidate({ conversationId: req.params.id }, latestSave && latestSave.save_path); } catch (err) { /* ignore */ }
     const beforeRows = db.prepare('SELECT id, role FROM messages WHERE conversation_id = ? ORDER BY rowid').all(req.params.id);
     db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(req.params.id);
-    db.prepare("UPDATE conversations SET world_state = '{}', nsfw_hold = 0, nsfw_active = 0, memory_context = '{}', updated_at = datetime('now') WHERE id = ?").run(req.params.id);
+    db.prepare("UPDATE conversations SET world_state = '{}', nsfw_hold = 0, nsfw_active = 0, nsfw_hold_quiet = 0, memory_context = '{}', updated_at = datetime('now') WHERE id = ?").run(req.params.id);
     try {
       const save = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(req.params.id);
       if (save && save.save_path) {
@@ -383,6 +401,18 @@ module.exports = (db) => {
         } catch (e) {
           console.error('[Conversation] Roster re-population error:', e.message);
         }
+      }
+      try {
+        const save = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(req.params.id);
+        const activeUser = db.prepare('SELECT * FROM user_profile WHERE is_active = 1 LIMIT 1').get();
+        if (save && activeUser) {
+          syncUserToRosterFile(save.save_path, activeUser);
+          if (activeUser.id && save.user_id !== activeUser.id) {
+            db.prepare('UPDATE saves SET user_id = ? WHERE id = ?').run(activeUser.id, save.id);
+          }
+        }
+      } catch (e) {
+        console.error('[Conversation] User roster sync error on reopen:', e.message);
       }
     }
 

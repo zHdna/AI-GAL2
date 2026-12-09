@@ -28,7 +28,7 @@
     })();
   </script>
   -->
-  <link rel="stylesheet" href="css/ai-gal-redesign.css?v=20261129b">
+  <link rel="stylesheet" href="css/ai-gal-redesign.css?v=20261208a">
   <link rel="stylesheet" href="css/theater-enhance.css">
   <style>
     #btnTTSStop {
@@ -226,10 +226,10 @@
   </style>
 
   <!-- ===== 移动端（GAL）样式：置于桌面样式之后以覆盖 ===== -->
-  <link rel="stylesheet" href="css/mobile/vn.css?v=20261129i">
+  <link rel="stylesheet" href="css/mobile/vn.css?v=20261208a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="theme-color" content="#060B18">
+  <meta name="theme-color" content="#0B0D12">
   <script>
     /* 首屏前确定主题与字号，避免闪烁。
        注意：app.js 的 applyThemeVars() 会 removeAttribute('style') 清掉 html 行内样式，
@@ -942,7 +942,13 @@
                 <div class="user-avatar-upload">
                   <div class="user-avatar-preview" id="userAvatarPreview"></div>
                   <input type="file" id="userAvatarFile" accept="image/*" style="display:none">
-                  <button class="btn btn-sm" id="btnUploadAvatar">上传头像</button>
+                  <div class="user-avatar-actions">
+                    <div class="user-avatar-btn-row">
+                      <button class="btn btn-sm" id="btnUploadAvatar">上传头像</button>
+                      <button class="btn btn-sm" id="btnOpenUserAppearance">外貌设定</button>
+                    </div>
+                    <div class="user-appearance-summary" id="userAppearanceSummary">未设定外貌</div>
+                  </div>
                 </div>
                 <div class="form-group">
                   <label for="userName">姓名</label>
@@ -981,6 +987,29 @@
     </div>
   </div>
 
+  <!-- Modal: User Appearance Settings -->
+  <div class="modal hidden" id="userAppearanceModal" data-component="UserAppearanceModal">
+    <div class="modal-overlay" id="userAppearanceModalOverlay"></div>
+    <div class="modal-content modal-appearance">
+      <div class="modal-header">
+        <h3 id="userAppearanceModalTitle">外貌设定</h3>
+        <button class="modal-close" id="userAppearanceModalClose">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="form-hint">
+          为当前角色自定义外貌特性（与角色名册条目一致），每个用户角色独立保存。前端选择中文，保存后自动转为英文生图标签并同步至该角色对应的后端名册。
+        </p>
+        <div class="user-appearance-grid" id="userAppearanceGrid"></div>
+        <div class="user-appearance-tags-preview" id="userAppearanceTagsPreview"></div>
+        <div class="btn-row">
+          <button class="btn btn-sm btn-primary" id="btnSaveUserAppearance">保存外貌</button>
+          <button class="btn btn-sm" id="btnResetUserAppearance">清空外貌</button>
+          <button class="btn btn-sm" id="btnCancelUserAppearance">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Settings -->
   <div class="modal hidden" id="settingsModal" data-component="SettingsModal">
     <div class="modal-overlay" id="settingsModalOverlay"></div>
@@ -995,6 +1024,7 @@
           <nav class="settings-nav" id="settingsNav">
             <button class="settings-nav-btn on" data-pane="ai"><span class="sn-ic">🔌</span><span class="sn-tx"><b>AI 与供应商</b><small>主 AI / 剧情子代理 · 接口</small></span></button>
             <button class="settings-nav-btn" data-pane="image"><span class="sn-ic">🎨</span><span class="sn-tx"><b>图像生成</b><small>画风 · 供应商 · 参数</small></span></button>
+            <button class="settings-nav-btn" data-pane="skills"><span class="sn-ic">🧩</span><span class="sn-tx"><b>Agent 技能</b><small>安装技能 · 生图提示词规范</small></span></button>
             <button class="settings-nav-btn" data-pane="video"><span class="sn-ic">🎬</span><span class="sn-tx"><b>视频生成</b><small>生图的辅助 · 触发条件</small></span></button>
             <button class="settings-nav-btn" data-pane="look"><span class="sn-ic">🎛</span><span class="sn-tx"><b>外观与界面</b><small>主题 · 移动端</small></span></button>
             <button class="settings-nav-btn" data-pane="security"><span class="sn-ic">🔒</span><span class="sn-tx"><b>访问密码</b><small>远程访问保护</small></span></button>
@@ -1138,6 +1168,14 @@
           <section class="settings-section">
             <h4>图像生成</h4>
             <div id="imageSettings"></div>
+          </section>
+        </section>
+
+        <!-- ============ Agent 技能 ============ -->
+        <section class="settings-pane" data-pane="skills">
+          <section class="settings-section">
+            <h4>Agent 技能</h4>
+            <div id="skillsSettings"></div>
           </section>
         </section>
 
@@ -1848,9 +1886,9 @@
 
   <input type="file" id="characterFileInput" accept=".json,.png" style="display:none">
 
-  <script src="js/api.js?v=20261004y"></script>
+  <script src="js/api.js?v=20261206b"></script>
   <script src="js/stscript.js?v=20260709a"></script>
-  <script src="js/app.js?v=20261027b"></script>
+  <script src="js/app.js?v=20261209a"></script>
   <script src="js/mobile/vn-shell.js?v=20261129a"></script>
   <script src="js/mobile/vn-pages.js?v=20261013b"></script>
   <script src="js/mobile/vn-stage.js?v=20261013a"></script>

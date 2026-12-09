@@ -191,7 +191,7 @@
         html += '<div class="vn-roster" data-name="' + esc(name) + '"' + (avUrl ? ' data-av="' + esc(avUrl) + '"' : '') + '>' +
           '<div class="av"' + (avUrl ? ' style="background-image:url(' + esc(avUrl) + ')"' : '') + '>' +
           (avUrl ? '' : esc((name || '?').charAt(0))) + '</div>' +
-          '<div class="info"><b>' + esc(name) + '</b><p>' + esc(bits.join(' · ') || '—') + '</p></div>' +
+          '<div class="info"><b>' + esc(name) + '</b><p>' + esc(bits.join(' · ') || (e.is_player ? '主角' : '—')) + '</p></div>' +
           (avUrl ? '<span class="tag">看大图</span>' : '') +
           '</div>';
       });

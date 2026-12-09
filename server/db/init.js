@@ -131,6 +131,9 @@ function initDatabase() {
   try {
     db.exec('ALTER TABLE user_profile ADD COLUMN persona_avatar TEXT DEFAULT \'\'');
   } catch (e) { /* ignore */ }
+  try {
+    db.exec("ALTER TABLE user_profile ADD COLUMN appearance TEXT DEFAULT '{}'");
+  } catch (e) { /* ignore */ }
 
   // Migrate old single-row user_profile
   try {
@@ -151,6 +154,9 @@ function initDatabase() {
       created_at TEXT DEFAULT (datetime('now'))
     )
   `);
+  try {
+    db.exec('ALTER TABLE saves ADD COLUMN user_id INTEGER DEFAULT NULL');
+  } catch (e) { /* ignore */ }
 
   // --- Conversations ---
   db.exec(`
@@ -189,6 +195,10 @@ function initDatabase() {
 //     判定剧情已离开该场景（nsfwEnd）复位 0。两种生图设置下都成立。
 //     用途：NSFW 场景期间暂停成功率判定，避免 H 剧情被"行动失败/大失败"打断。
 try { db.exec(`ALTER TABLE conversations ADD COLUMN nsfw_hold INTEGER DEFAULT 0`); } catch {}
+// nsfw_hold 的保险丝计数器：hold=1 期间「连续多少轮正文里一点 NSFW 信号都没有」。
+// hold 的复位本来只靠管家输出 nsfwEnd；模型一偷懒就永久卡住 → 场景永远 NSFW → 每轮强制出 CG。
+// 达到 NSFW_HOLD_QUIET_LIMIT 后由代码强制解除（见 chat.js 的 hold 落库段）。
+try { db.exec(`ALTER TABLE conversations ADD COLUMN nsfw_hold_quiet INTEGER DEFAULT 0`); } catch {}
 
   // Memory-drop state (user confirmed "ignore earlier dialogue, keep the table").
   // Context-layer only: rows are NEVER deleted, this just tells buildApiMessages()
@@ -246,6 +256,7 @@ try { db.exec(`ALTER TABLE conversations ADD COLUMN nsfw_hold INTEGER DEFAULT 0`
       api_model                 TEXT DEFAULT '${ANIMA.API_MODEL}', -- OpenAI兼容/anima 生图模型
       quality_prefix            TEXT DEFAULT '',               -- OpenAI兼容模式提示词质量前缀
       image_size                TEXT DEFAULT '${ANIMA.IMAGE_SIZE}', -- OpenAI兼容/anima 图片尺寸
+      prompt_skills             TEXT DEFAULT '[]',              -- 生图提示词技能 id 的 JSON 数组（空 = 不用技能）
       -- ---- 视频生成（生图的辅助；见 D:\DSH\AI-GAL-VIDEO-GEN-PLAN.md）----
       -- 默认关闭：视频工作流极重，且仓库里的 Vedio.json 是 0 字节占位（仅表示"未配置"）。
       video_enabled             TEXT DEFAULT '0',              -- '1' = 开启视频生成
@@ -267,7 +278,7 @@ try { db.exec(`ALTER TABLE conversations ADD COLUMN nsfw_hold INTEGER DEFAULT 0`
     'portrait_positive_node', 'portrait_negative_node',
     'cg_positive_node', 'cg_negative_node',
     'portrait_negative_prompt', 'cg_negative_prompt',
-    'api_model', 'quality_prefix', 'image_size',
+    'api_model', 'quality_prefix', 'image_size', 'prompt_skills',
     // Workflow file selection (relative to project root); empty = built-in default
     'cg_workflow', 'portrait_workflow',
     // 视频生成（生图的辅助）：整组与图像生成对称，多一条 video_trigger 触发条件

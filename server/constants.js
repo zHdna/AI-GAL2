@@ -6,6 +6,21 @@
 // ── Settings row IDs ──
 exports.SETTINGS_ID = 'default';
 
+// ── 名册状态机（2026-12-06）──
+// 'failed' 只是**冷却态**，不是终态：以前 chat.js 两处按 failed 直接跳过，一次 ComfyUI 抖动
+// 就让角色永久没有头像。冷却时间必须唯一真源 —— chat.js（判定）与 images.js（写 failed_at、打日志）共用。
+exports.AVATAR_FAILED_RETRY_MS = 15 * 60 * 1000;
+// 登场 CG 的标记是乐观打上的（HTTP 200 pending 就算成功），所以「有标记」不等于「有产物」。
+// 标记超过冷却时间且画廊里查不到产物 → 允许重发。
+exports.DEBUT_CG_RETRY_MS = 15 * 60 * 1000;
+// 但重发只在一个有限窗口内成立：画廊只保留最近 20 条，很久以前的登场 CG 迟早会被挤出去，
+// 若无限制地「查不到产物就重发」，几周前的老角色会被判成「没出过登场 CG」而反复重画。
+exports.DEBUT_CG_RECOVER_WINDOW_MS = 2 * 60 * 60 * 1000;
+// NSFW 场景锁的解锁保险丝：nsfw_hold=1 期间若**连续这么多轮**正文任何 NSFW 信号都没有，
+// 就强制解除。理由：hold 的复位依赖管家输出 nsfwEnd，而管家只根据【NSFW 流程状态】判断；
+// 一旦模型偷懒不输出 nsfwEnd，hold 会永久卡住 → 场景永远是 NSFW → 每轮强制出 CG（2026-12-06 事故）。
+exports.NSFW_HOLD_QUIET_LIMIT = 3;
+
 // ── app_settings keys ──
 exports.APP_KEYS = {
   GLOBAL_SYSTEM_PROMPT: 'global_system_prompt',

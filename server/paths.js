@@ -84,15 +84,25 @@ const CHARACTER_AVATARS_DIR = path.join(UPLOADS_DIR, 'characters');
 const PROFILE_DIR = path.join(DATA_ROOT, 'profile');
 /** 桌面版配置（端口等），详见 desktop-config.js */
 const DESKTOP_CONFIG_PATH = path.join(DATA_ROOT, 'desktop-config.json');
+/**
+ * Agent 技能目录（用户安装的 skill 落在这里）。
+ *
+ * 为什么放 DATA_ROOT：技能是**用户数据**，不是程序资源 —— 安装包升级会整目录覆盖
+ * APP_ROOT，放那里一升级就丢。读取时与程序目录里的内置技能（BUNDLED_SKILLS_DIR）
+ * 合并，同 id 以用户目录为准（可覆盖内置版本）。
+ */
+const SKILLS_DIR = path.join(DATA_ROOT, 'skills');
 
 // ── 只读资源（始终位于程序目录）────────────────────────────────────────────
 const PUBLIC_DIR = path.join(APP_ROOT, 'public');
 const BGM_DIR = path.join(APP_ROOT, 'BGM');
 const SERVER_DATA_DIR = path.join(APP_ROOT, 'server', 'data');
+/** 随包发布的内置技能（只读；用户目录里的同 id 技能会覆盖它） */
+const BUNDLED_SKILLS_DIR = path.join(APP_ROOT, 'server', 'skills');
 
 const WRITABLE_DIRS = [
   DB_DIR, SAVES_DIR, DATA_DIR, GENERATED_IMAGES_DIR, TTS_CACHE_DIR, THUMBS_DIR,
-  UPLOADS_DIR, AVATARS_DIR, CHARACTER_AVATARS_DIR, PROFILE_DIR,
+  UPLOADS_DIR, AVATARS_DIR, CHARACTER_AVATARS_DIR, PROFILE_DIR, SKILLS_DIR,
 ];
 
 /** 幂等创建全部可写目录；单个失败不阻断启动（权限问题会由后续写入报错暴露） */
@@ -134,10 +144,12 @@ module.exports = {
   AVATARS_DIR,
   CHARACTER_AVATARS_DIR,
   PROFILE_DIR,
+  SKILLS_DIR,
   DESKTOP_CONFIG_PATH,
 
   // 只读
   PUBLIC_DIR,
   BGM_DIR,
   SERVER_DATA_DIR,
+  BUNDLED_SKILLS_DIR,
 };

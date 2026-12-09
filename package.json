@@ -29,7 +29,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "test": "node --test --experimental-test-isolation=none tests/brain-split-args.test.js tests/story-store.test.js tests/turn-state.test.js tests/file-mode-migration.test.js tests/e2e-file-mode.test.js"
+    "test": "node --test --experimental-test-isolation=none tests/brain-split-args.test.js tests/story-store.test.js tests/turn-state.test.js tests/file-mode-migration.test.js tests/e2e-file-mode.test.js tests/e2e-roster.test.js tests/skills.test.js tests/scene-state.test.js tests/roster-state.test.js tests/portrait-prompt.test.js tests/generation.test.js tests/static-lore.test.js tests/tool-text-stream.test.js tests/plain-turn.test.js tests/provider-error-attribution.test.js tests/race-gender-word.test.js tests/user-appearance.test.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",

@@ -1,0 +1,12 @@
+{
+  "title": "Anima 提示词写作规则",
+  "fits": "Anima",
+  "source": "https://github.com/Volnovik/anima-prompting",
+  "resolvedUrl": "https://raw.githubusercontent.com/Volnovik/anima-prompting/main/SKILL.md",
+  "author": "Volnovik",
+  "installedAt": "2026-12-06T00:30:00.000Z",
+  "sha256": "2adfc68e4ad46a4d76bca241244df0368b46251bee46cf939164d12ca2ce5bbd",
+  "bundled": true,
+  "license": "MIT",
+  "version": ""
+}

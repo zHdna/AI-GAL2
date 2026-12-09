@@ -28,7 +28,7 @@
     })();
   </script>
   -->
-  <link rel="stylesheet" href="css/ai-gal-redesign.css?v=20261129b">
+  <link rel="stylesheet" href="css/ai-gal-redesign.css?v=20261208a">
   <link rel="stylesheet" href="css/theater-enhance.css">
   <style>
     #btnTTSStop {
@@ -126,9 +126,9 @@
     }
 
     .tts-icon-btn.close:hover {
-      background: var(--accent, #007aff);
-      border-color: var(--accent, #007aff);
-      color: #fff;
+      background: var(--accent, #DFBE7A);
+      border-color: var(--accent, #DFBE7A);
+      color: var(--btn-primary-text, #16120A);
     }
 
     .tts-list-popup-body {
@@ -184,8 +184,8 @@
     }
 
     .tts-list-popup-body .tts-pl-item.active {
-      background: var(--accent, #007aff);
-      color: #fff;
+      background: var(--accent, #DFBE7A);
+      color: var(--btn-primary-text, #16120A);
     }
 
     .tts-list-popup-body .tts-pl-item.loading {
@@ -224,7 +224,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="css/desktop/vn.css?v=20261013a">
+  <link rel="stylesheet" href="css/desktop/vn.css?v=20261208a">
 </head>
 
 <body>
@@ -232,7 +232,7 @@
   <!-- VN-SHELL:BEGIN -->
 <div class="app" id="app">
 
-    <!-- ===================== 顶部 HUD ===================== -->
+    <!-- ===================== 顶部 HUD（电影感极简顶栏 · 统一线性 SVG 图标） ===================== -->
     <header class="hud">
       <div class="hud-left">
         <span class="brand"><i></i>AI-GAL</span>
@@ -243,39 +243,52 @@
       </div>
 
       <div class="hud-center">
-        <span class="stability tip" data-tip="时空稳定度 = 当前上下文占用 ÷ 模型上下文窗口（上限）。上限可在「AI 与供应商」里填；本地服务会自动探测。">
-          <span class="lbl">稳 定</span>
+        <span class="stability tip" data-tip="上下文占用 = 当前上下文 ÷ 模型上下文窗口（上限可在「AI 与供应商」中填写；本地服务自动探测）。">
+          <span class="lbl">上下文</span>
           <span class="bar"><i style="width:0%"></i></span>
           <span class="num">— / —</span>
         </span>
 
-        <!-- 隐藏 / 显示记录：等同 /hide 与 /unhide，点击后询问轮次范围（紧挨上下文条） -->
-        <button class="hbtn tip" id="btnHideRec" data-tip="隐藏记录：这些轮次不再作为 AI 上下文（等同 /hide N）">🙈 <span class="bl">隐藏记录</span></button>
-        <button class="hbtn tip" id="btnShowRec" data-tip="显示记录：恢复被隐藏的轮次（等同 /unhide N）">👁 <span class="bl">显示记录</span></button>
-
-        <!-- 背景 CG 切换器：夹在「上下文条/记录按钮」与 AUTO 之间（手动翻看，不与文本对应） -->
+        <!-- 背景 CG 切换器：手动翻看（不与文本对应） -->
         <div class="cg-nav" id="cgNav" title="切换背景 CG（Shift + ←/→）">
-          <button class="cgn" id="cgPrev" title="上一张 CG（Shift + ←）" aria-label="上一张 CG">‹</button>
+          <button class="cgn" id="cgPrev" title="上一张 CG（Shift + ←）" aria-label="上一张 CG"><svg class="vn-ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
           <span class="cgn-i" id="cgIdx">3 / 12</span>
-          <button class="cgn" id="cgNext" title="下一张 CG（Shift + →）" aria-label="下一张 CG">›</button>
+          <button class="cgn" id="cgNext" title="下一张 CG（Shift + →）" aria-label="下一张 CG"><svg class="vn-ico" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
         </div>
       </div>
 
       <div class="hud-right">
-        <button class="hbtn tip" id="btnAuto" data-tip="自动推进（默认关，点击启用）">◐ <span class="bl">AUTO</span></button>
-        <button class="hbtn tip" id="btnSkip" data-tip="快速跳过">⏩ <span class="bl">SKIP</span></button>
-        <button class="hbtn tip" id="btnHist" data-tip="回顾历史记录（H）">☰ <span class="bl">回顾</span></button>
+        <button class="hbtn tip" id="btnAuto" data-tip="自动推进（默认关，点击启用）">
+          <svg class="vn-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span class="bl">AUTO</span>
+        </button>
+        <button class="hbtn tip" id="btnHist" data-tip="回顾历史记录与隐藏楼层（H）">
+          <svg class="vn-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          <span class="bl">回顾</span>
+        </button>
 
-        <!-- BGM 开关 + 音量条（参考旧前端 multimedia-bar） -->
-        <div class="audio-grp">
+        <!-- BGM 开关 + 悬浮展开音量条（不常驻挤占顶栏宽度） -->
+        <div class="audio-grp" id="audioGrp">
           <span class="viz" id="audioVisualizer"><i></i><i></i><i></i><i></i><i></i></span>
-          <button class="hbtn icon tip" id="btnToggleAudio" data-tip="开关 BGM（B）"><span id="audioIcon">🔊</span></button>
-          <input type="range" id="bgmVolume" min="0" max="100" value="32" title="音量">
+          <button class="hbtn icon tip" id="btnToggleAudio" data-tip="开关 BGM（B）">
+            <span id="audioIcon" class="sr-glyph" aria-hidden="true">🔊</span>
+            <svg class="vn-ico ico-vol-on" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            <svg class="vn-ico ico-vol-off" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></svg>
+          </button>
+          <div class="audio-vol-pop">
+            <span class="vol-lbl">BGM</span>
+            <input type="range" id="bgmVolume" min="0" max="100" value="32" title="音量">
+          </div>
         </div>
 
-        <button class="hbtn tip" id="btnConsole" data-tip="幕后控制台">🐞 <span class="bl">控制台</span></button>
-        <button class="hbtn icon tip" id="btnTheme" data-tip="明 / 暗主题（T）">☾</button>
-        <button class="hbtn gold tip" id="btnMenu" data-tip="菜单（M）">≡ <span class="bl">菜单</span></button>
+        <button class="hbtn icon tip" id="btnTheme" data-tip="深墨 / 暖纸主题（T）" aria-label="切换明暗主题">
+          <svg class="vn-ico ico-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <svg class="vn-ico ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        </button>
+        <button class="hbtn gold tip" id="btnMenu" data-tip="菜单（M）">
+          <svg class="vn-ico" viewBox="0 0 24 24"><line x1="4" x2="20" y1="7" y2="7"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="17" y2="17"/></svg>
+          <span class="bl">菜单</span>
+        </button>
       </div>
     </header>
 
@@ -284,13 +297,17 @@
       <aside class="sidebar" id="leftSidebar">
         <!-- 折叠态竖条 -->
         <div class="sidebar-strip" id="sidebarStrip">
-          <button class="strip-toggle tip" id="btnExpandSidebar" data-tip="展开游戏列表">▶</button>
+          <button class="strip-toggle tip" id="btnExpandSidebar" data-tip="展开游戏列表" aria-label="展开游戏列表">
+            <svg class="vn-ico ico-chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
           <div class="strip-avatars" id="stripAvatars">
             <span class="strip-av on" data-demo="1" data-cast="0" style="background-image:none"></span>
             <span class="strip-av" data-demo="1" data-cast="1" style="background-image:none"></span>
             <span class="strip-av" data-demo="1" data-cast="2" style="background-image:none"></span>
           </div>
-          <button class="strip-add tip" id="btnNewCharacterStrip" data-tip="新建角色卡">➕</button>
+          <button class="strip-add tip" id="btnNewCharacterStrip" data-tip="新建角色卡" aria-label="新建角色卡">
+            <svg class="vn-ico" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          </button>
         </div>
 
         <!-- 展开态面板 -->
@@ -298,8 +315,12 @@
           <div class="side-head">
             <h3>游戏列表</h3>
             <span class="spacer"></span>
-            <button class="close-x tip" id="btnNewCharacter" data-tip="新建角色卡">➕</button>
-            <button class="close-x tip" id="btnCollapseSidebar" data-tip="收起侧栏">◀</button>
+            <button class="close-x tip" id="btnNewCharacter" data-tip="新建角色卡" aria-label="新建角色卡">
+              <svg class="vn-ico" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </button>
+            <button class="close-x tip" id="btnCollapseSidebar" data-tip="收起侧栏" aria-label="收起侧栏">
+              <svg class="vn-ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
           </div>
 
           <div class="side-tags" id="characterTagsBar">
@@ -365,18 +386,20 @@
       </aside>
 
       <div class="main-col">
-        <!-- ===================== 舞台：一张图 + 背景色填充 ===================== -->
+        <!-- ===================== 舞台：同图暗化模糊底衬 + 前景 contain 零裁切 ===================== -->
         <div class="stage" id="stage">
           <div class="art-frame" id="artFrame">
+            <img class="cg-ambient" id="cgAmbient" data-empty="1" alt="" aria-hidden="true">
+            <div class="stage-vignette" aria-hidden="true"></div>
             <img class="cg" id="cgImg" data-empty="1" alt="当前画面 CG">
             <!-- 视频「放大为背景」层：铺满舞台、盖在 CG 之上。默认 hidden，
                  .app.vid-bg 时显形并让 #cgImg 让位（见 desktop/vn.css）。 -->
             <div class="stage-video" id="stageVideo" data-vidact="restore" title="点一下回到小窗" hidden></div>
-            <span class="corner tl"></span><span class="corner tr"></span>
-            <span class="corner bl"></span><span class="corner br"></span>
             <div class="chip chip-loc"><i></i>北岭 · 观星台 · 雪线<span class="t">深夜 23:40</span></div>
             <!-- 隐藏 UI 时的唯一出口：大图右上角的小 ✕（关掉大图 / 回到主界面） -->
-            <button class="stage-x" id="stageX" title="关闭大图，回到主界面（H）" aria-label="关闭大图">✕</button>
+            <button class="stage-x" id="stageX" title="关闭大图，回到主界面（H）" aria-label="关闭大图">
+              <svg class="vn-ico" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
           </div>
 
           <!-- 行动选项：浮于画面正中，纵向排列；只在最后一段出现 -->
@@ -399,37 +422,52 @@
       </div>
 
       <div class="mid">
-        <!-- 主对话框：高度已压小，把画面留给 CG -->
+        <!-- 主对话框：电影感剧场布局，低频纠错操作收纳进右上 ⋯ 菜单 -->
         <div class="dialog" id="dialog">
-          <span class="corner tl"></span><span class="corner tr"></span>
-          <span class="corner bl"></span><span class="corner br"></span>
-
-          <!-- 左上：重新生成本轮剧情。不满当前剧情 / 生成出错时用 —— 后端会删掉本轮
-               主AI正文 + 剧情子代理处理结果（状态/选项/记忆/CG判定）+ 本轮 CG，再按上一条
-               用户发言重跑；用户自己的发言保留。生成中该按钮提示先停止。 -->
-          <span class="dlg-actions-left">
-            <button class="tool tip" id="btnRegenerate" data-tip="重新生成本轮剧情（删掉本轮 AI 回复与剧情子代理处理结果后重跑）">↻ 重新生成</button>
-          </span>
-
-          <!-- 右上三个按钮骑在顶边金线上（--[]--[]--[]--）：不占正文高度。
-               数据中心（#fabData）挪到这里，夹在「语音」和「隐藏UI」之间；
-               ⚠ 它只负责开关，弹窗本体 .dock 仍是右下角绝对定位，位置不随按钮走。 -->
-          <span class="dlg-actions">
-            <button class="tool tip" id="btnRegenCg" data-tip="重新生成当前 CG（对画面不满意时用）">↻ 重画CG</button>
-            <button class="tool tip" id="btnRegenVid" data-tip="重新生成视频（把上一条视频的提示词重发一次；视频较慢，约数分钟）">↻ 重画视频</button>
-            <button class="tool tip" id="btnTtsToggle" data-tip="语音朗读">▷ 语音</button>
-            <button class="tool tip" id="fabData" data-tip="数据中心（D）· 打开后可继续游戏">▤ 数据中心</button>
-            <button class="tool tip" id="btnHideUI" data-tip="隐藏界面，只看画面（H）">⛶ 隐藏UI</button>
-          </span>
-
           <div class="plate-row">
             <span class="plate"><b id="spkName">示例角色丙</b><em id="spkRomaji">AYANO</em></span>
             <span class="aff">
-              <span class="h">♥</span>
+              <span class="h"><svg class="vn-ico" style="width:12px;height:12px;fill:currentColor;" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg></span>
               <span class="bar"><i id="affBar" style="width:62%"></i></span>
               <b id="affNum">62</b>
             </span>
             <span class="row-spacer"></span>
+
+            <!-- 对话框右上精简操作区：高频 3 枚 + 低频 ⋯ 菜单 -->
+            <span class="dlg-actions">
+              <button class="tool tip" id="btnTtsToggle" data-tip="语音朗读（V）">
+                <svg class="vn-ico ico-tts-on" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+                <svg class="vn-ico ico-tts-off" viewBox="0 0 24 24"><line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+                <span class="tl">语音</span>
+              </button>
+              <button class="tool tip" id="fabData" data-tip="数据中心（D）· 打开后可继续游戏">
+                <svg class="vn-ico" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+                <span class="tl">数据</span>
+              </button>
+              <button class="tool tip" id="btnHideUI" data-tip="隐藏界面，只看画面（H）">
+                <svg class="vn-ico" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
+                <span class="tl" id="hideUiLabel">纯赏</span>
+              </button>
+              <span class="dlg-more-wrap" id="dlgMoreWrap">
+                <button class="tool icon tip" id="btnDlgMore" data-tip="更多（重新生成 / 重画 CG / 重画视频）" aria-label="更多操作">
+                  <svg class="vn-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/></svg>
+                </button>
+                <div class="dlg-more-menu" id="dlgMoreMenu">
+                  <button class="tool more-act" id="btnRegenerate" data-tip="重新生成本轮剧情（删掉本轮 AI 回复与剧情子代理处理结果后重跑）">
+                    <svg class="vn-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/></svg>
+                    <span>重新生成本轮</span>
+                  </button>
+                  <button class="tool more-act" id="btnRegenCg" data-tip="重新生成当前 CG（对画面不满意时用）">
+                    <svg class="vn-ico" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                    <span>重画当前 CG</span>
+                  </button>
+                  <button class="tool more-act" id="btnRegenVid" data-tip="重新生成视频（把上一条视频的提示词重发一次；视频较慢，约数分钟）">
+                    <svg class="vn-ico" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m10 8 6 4-6 4V8Z"/></svg>
+                    <span>重画视频</span>
+                  </button>
+                </div>
+              </span>
+            </span>
           </div>
 
           <div class="body">
@@ -439,28 +477,30 @@
           </div>
 
           <div class="tools">
-            <button class="tool tip" id="toolHist" data-tip="回顾历史记录（L）">▾ 回顾</button>
+            <button class="tool tip" id="toolHist" data-tip="回顾历史记录（L）">
+              <svg class="vn-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+              <span>回顾</span>
+            </button>
             <span class="seg-info">
               <span class="seg-dots" id="segDots"></span>
               <span class="seg-badge" id="segBadge">1 / 5</span>
             </span>
             <span class="seg-ctrl">
-              <button class="tool" id="btnPrev" title="上一段（←）">‹ 上一段</button>
-              <button class="tool primary" id="btnNext" title="下一段（→ / 空格）">下一段 ›</button>
+              <button class="tool" id="btnPrev" title="上一段（←）"><svg class="vn-ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg><span>上一段</span></button>
+              <button class="tool primary" id="btnNext" title="下一段（→ / 空格）"><span>下一段</span><svg class="vn-ico" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
             </span>
           </div>
         </div>
 
-        <!-- 指令条：与主对话框合并成一个面板（无缝，去掉了导入角色卡的 ＋ 键） -->
+        <!-- 指令条：内嵌于主对话框底部的轻薄指令栏 -->
         <div class="cmd">
-          <!-- 生成中提示：骑在主对话框与这条指令条（输入框）之间的接缝上。
-               放在 .cmd 里（不是 .dialog 里）是因为 .cmd 在 DOM 靠后、且自带层叠上下文，
-               能保证提示条画在指令条底色【之上】—— 放 .dialog 里会被指令条压掉下半截。
-               仅作视觉提示（pointer-events:none），不挡任何点击。 -->
           <div class="gen-status" id="genStatus" hidden>故事生成中……</div>
           <textarea id="messageInput" rows="1" placeholder="输入你的行动或台词…（Enter 发送，Shift + Enter 换行）"></textarea>
-          <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Esc</kbd> 收起面板</span>
-          <button class="send" id="btnSend">发 送</button>
+          <span class="hint"><kbd>Enter</kbd> 发送</span>
+          <button class="send" id="btnSend">
+            <span>发送</span>
+            <svg class="vn-ico" style="width:13px;height:13px;" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          </button>
         </div>
       </div>
 
@@ -678,6 +718,14 @@
         <button class="hb" data-hist-scope="dlg">对白</button>
         <button class="hb" data-hist-scope="narr">旁白</button>
         <span class="spacer"></span>
+        <button class="hb tip" id="btnHideRec" data-tip="隐藏记录：这些轮次不再作为 AI 上下文（等同 /hide N）">
+          <svg class="vn-ico" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+          <span>隐藏记录</span>
+        </button>
+        <button class="hb tip" id="btnShowRec" data-tip="显示记录：恢复被隐藏的轮次（等同 /unhide N）">
+          <svg class="vn-ico" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>显示记录</span>
+        </button>
         <button class="hb" id="histExpandAll">展开全部</button>
       </div>
       <div class="sheet-body" id="histBody">
@@ -895,36 +943,36 @@ confidence = 0.88</pre>
         <div class="mgroup mgroup-top">
           <h4>账 号 与 接 口</h4>
           <div class="mgrid">
-            <button class="mi" data-toast="用户设定"><span class="ic">👤</span><span class="tx"><b>用户设定</b><small>多用户 · 扮演身份</small></span></button>
-            <button class="mi" data-toast="API 供应商与预设"><span class="ic">🔌</span><span class="tx"><b>API 供应商与预设</b><small>增删改 · 模型 · ST 预设</small></span></button>
+            <button class="mi" data-toast="用户设定"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span><span class="tx"><b>用户设定</b><small>多用户 · 扮演身份</small></span></button>
+            <button class="mi" data-toast="API 供应商与预设"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></span><span class="tx"><b>API 供应商与预设</b><small>增删改 · 模型 · ST 预设</small></span></button>
           </div>
         </div>
 
         <div class="mgroup">
           <h4>故 事</h4>
           <div class="mgrid">
-            <button class="mi" data-sidebar="1"><span class="ic">⚑</span><span class="tx"><b>游戏列表</b><small>左侧栏 · 角色卡 · 切换</small></span></button>
-            <button class="mi" data-sidebar="1"><span class="ic">⌛</span><span class="tx"><b>游戏存档</b><small>进度 · 新建 / 导出 / 删除</small></span></button>
-            <button class="mi" data-toast="预览稿：重启对话"><span class="ic">⟲</span><span class="tx"><b>重启对话</b><small>回到开场白</small></span></button>
-            <button class="mi" data-toast="预览稿：导出对话"><span class="ic">📤</span><span class="tx"><b>导出对话</b><small>Markdown / JSON</small></span></button>
+            <button class="mi" data-sidebar="1"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg></span><span class="tx"><b>游戏列表</b><small>左侧栏 · 角色卡 · 切换</small></span></button>
+            <button class="mi" data-sidebar="1"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></span><span class="tx"><b>游戏存档</b><small>进度 · 新建 / 导出 / 删除</small></span></button>
+            <button class="mi" data-toast="预览稿：重启对话"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></span><span class="tx"><b>重启对话</b><small>回到开场白</small></span></button>
+            <button class="mi" data-toast="预览稿：导出对话"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></span><span class="tx"><b>导出对话</b><small>Markdown / JSON</small></span></button>
           </div>
         </div>
 
         <div class="mgroup">
           <h4>数 据 中 心</h4>
           <div class="mgrid">
-            <button class="mi" data-pane="status"><span class="ic">📊</span><span class="tx"><b>主要状态</b><small>MVU 变量 / 数值条</small></span></button>
-            <button class="mi" data-pane="roster"><span class="ic">👥</span><span class="tx"><b>角色名册</b><small>性别 · 年龄 · 关系</small></span></button>
-            <button class="mi" data-pane="gallery"><span class="ic">🖼</span><span class="tx"><b>CG 画廊</b><small>全屏看图</small></span></button>
-            <button class="mi" data-pane="memory"><span class="ic">📜</span><span class="tx"><b>记忆表格</b><small>每轮摘要 · 三色灯</small></span></button>
-            <button class="mi" data-pane="world"><span class="ic">🌐</span><span class="tx"><b>世界状态 (MVU)</b><small>播种 / 重放 / 清除</small></span></button>
+            <button class="mi" data-pane="status"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/></svg></span><span class="tx"><b>主要状态</b><small>MVU 变量 / 数值条</small></span></button>
+            <button class="mi" data-pane="roster"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span class="tx"><b>角色名册</b><small>性别 · 年龄 · 关系</small></span></button>
+            <button class="mi" data-pane="gallery"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></span><span class="tx"><b>CG 画廊</b><small>全屏看图</small></span></button>
+            <button class="mi" data-pane="memory"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg></span><span class="tx"><b>记忆表格</b><small>每轮摘要 · 三色灯</small></span></button>
+            <button class="mi" data-pane="world"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" x2="22" y1="12" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span><span class="tx"><b>世界状态 (MVU)</b><small>播种 / 重放 / 清除</small></span></button>
           </div>
         </div>
 
         <div class="mgroup">
           <h4>声 音 与 外 观</h4>
           <div class="mgrid">
-            <button class="mi" data-tts-sys="1" id="menuTtsSys"><span class="ic">🔊</span><span class="tx"><b>语音朗读（TTS）</b><small>系统设置 · 关闭后对话框语音开关置灰</small></span></button>
+            <button class="mi" data-tts-sys="1" id="menuTtsSys"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></span><span class="tx"><b>语音朗读（TTS）</b><small>系统设置 · 关闭后对话框语音开关置灰</small></span></button>
             <div class="fs-row wide">
               <span class="lbl">字号</span>
               <div class="fs-ctrl">
@@ -940,23 +988,31 @@ confidence = 0.88</pre>
                 <button data-fs="1.3">特大</button>
               </div>
             </div>
-            <button class="mi" data-bgm-toggle="1"><span class="ic">🎵</span><span class="tx"><b>BGM 开关</b><small>与右上角开关联动</small></span></button>
+            <div class="fs-row wide">
+              <span class="lbl">阅读体</span>
+              <div class="fs-presets" id="storyFontToggle">
+                <button class="on" data-story-font="sans">清晰黑体（本地）</button>
+                <button data-story-font="serif">书卷宋体（本地）</button>
+              </div>
+            </div>
+            <button class="mi" data-bgm-toggle="1"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span><span class="tx"><b>BGM 开关</b><small>与右上角开关联动</small></span></button>
+            <button class="mi" id="btnSkip"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><polygon points="15 4 21 12 15 20 15 4"/></svg></span><span class="tx"><b>快速跳过（SKIP）</b><small>快进至本轮最后一段</small></span></button>
             <!-- 桌面 → 移动端：在电脑上也能进手机竖屏界面（设置里可随时切回桌面） -->
-            <button class="mi" id="menuSwitchMobile"><span class="ic">📱</span><span class="tx"><b>切换到移动端</b><small>手机 / 平板竖屏界面 · 可随时切回</small></span></button>
+            <button class="mi" id="menuSwitchMobile"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg></span><span class="tx"><b>切换到移动端</b><small>手机 / 平板竖屏界面 · 可随时切回</small></span></button>
           </div>
         </div>
 
         <div class="mgroup">
           <h4>安 全</h4>
           <div class="mgrid">
-            <button class="mi" id="menuAccessPw"><span class="ic">🔒</span><span class="tx"><b>访问密码</b><small id="menuAccessPwState">本机免密 · 远程需密码</small></span></button>
+            <button class="mi" id="menuAccessPw"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span><span class="tx"><b>访问密码</b><small id="menuAccessPwState">本机免密 · 远程需密码</small></span></button>
           </div>
         </div>
 
         <div class="mgroup">
           <h4>调 试</h4>
           <div class="mgrid">
-            <button class="mi" data-open="sheetConsole"><span class="ic">🐞</span><span class="tx"><b>幕后控制台</b><small>主 AI / 剧情子代理</small></span></button>
+            <button class="mi" id="btnConsole" data-open="sheetConsole"><span class="ic"><svg class="vn-ico" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></span><span class="tx"><b>幕后控制台</b><small>主 AI / 剧情子代理</small></span></button>
           </div>
         </div>
 
@@ -1445,7 +1501,13 @@ confidence = 0.88</pre>
                 <div class="user-avatar-upload">
                   <div class="user-avatar-preview" id="userAvatarPreview"></div>
                   <input type="file" id="userAvatarFile" accept="image/*" style="display:none">
-                  <button class="btn btn-sm" id="btnUploadAvatar">上传头像</button>
+                  <div class="user-avatar-actions">
+                    <div class="user-avatar-btn-row">
+                      <button class="btn btn-sm" id="btnUploadAvatar">上传头像</button>
+                      <button class="btn btn-sm" id="btnOpenUserAppearance">外貌设定</button>
+                    </div>
+                    <div class="user-appearance-summary" id="userAppearanceSummary">未设定外貌</div>
+                  </div>
                 </div>
                 <div class="form-group">
                   <label for="userName">姓名</label>
@@ -1484,6 +1546,29 @@ confidence = 0.88</pre>
     </div>
   </div>
 
+  <!-- Modal: User Appearance Settings -->
+  <div class="modal hidden" id="userAppearanceModal" data-component="UserAppearanceModal">
+    <div class="modal-overlay" id="userAppearanceModalOverlay"></div>
+    <div class="modal-content modal-appearance">
+      <div class="modal-header">
+        <h3 id="userAppearanceModalTitle">外貌设定</h3>
+        <button class="modal-close" id="userAppearanceModalClose">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="form-hint">
+          为当前角色自定义外貌特性（与角色名册条目一致），每个用户角色独立保存。前端选择中文，保存后自动转为英文生图标签并同步至该角色对应的后端名册。
+        </p>
+        <div class="user-appearance-grid" id="userAppearanceGrid"></div>
+        <div class="user-appearance-tags-preview" id="userAppearanceTagsPreview"></div>
+        <div class="btn-row">
+          <button class="btn btn-sm btn-primary" id="btnSaveUserAppearance">保存外貌</button>
+          <button class="btn btn-sm" id="btnResetUserAppearance">清空外貌</button>
+          <button class="btn btn-sm" id="btnCancelUserAppearance">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Settings -->
   <div class="modal hidden" id="settingsModal" data-component="SettingsModal">
     <div class="modal-overlay" id="settingsModalOverlay"></div>
@@ -1498,6 +1583,7 @@ confidence = 0.88</pre>
           <nav class="settings-nav" id="settingsNav">
             <button class="settings-nav-btn on" data-pane="ai"><span class="sn-ic">🔌</span><span class="sn-tx"><b>AI 与供应商</b><small>主 AI / 剧情子代理 · 接口</small></span></button>
             <button class="settings-nav-btn" data-pane="image"><span class="sn-ic">🎨</span><span class="sn-tx"><b>图像生成</b><small>画风 · 供应商 · 参数</small></span></button>
+            <button class="settings-nav-btn" data-pane="skills"><span class="sn-ic">🧩</span><span class="sn-tx"><b>Agent 技能</b><small>安装技能 · 生图提示词规范</small></span></button>
             <button class="settings-nav-btn" data-pane="video"><span class="sn-ic">🎬</span><span class="sn-tx"><b>视频生成</b><small>生图的辅助 · 触发条件</small></span></button>
             <button class="settings-nav-btn" data-pane="look"><span class="sn-ic">🎛</span><span class="sn-tx"><b>外观与界面</b><small>主题 · 移动端</small></span></button>
             <button class="settings-nav-btn" data-pane="memory"><span class="sn-ic">🧠</span><span class="sn-tx"><b>记忆表格</b><small>注入间隔 · 忽略提示</small></span></button>
@@ -1643,6 +1729,14 @@ confidence = 0.88</pre>
           <section class="settings-section">
             <h4>图像生成</h4>
             <div id="imageSettings"></div>
+          </section>
+        </section>
+
+        <!-- ============ Agent 技能 ============ -->
+        <section class="settings-pane" data-pane="skills">
+          <section class="settings-section">
+            <h4>Agent 技能</h4>
+            <div id="skillsSettings"></div>
           </section>
         </section>
 
@@ -2321,9 +2415,9 @@ confidence = 0.88</pre>
 
   <input type="file" id="characterFileInput" accept=".json,.png" style="display:none">
 
-  <script src="js/api.js?v=20261004y"></script>
+  <script src="js/api.js?v=20261206b"></script>
   <script src="js/stscript.js?v=20260709a"></script>
-  <script src="js/app.js?v=20261027b"></script>
+  <script src="js/app.js?v=20261209a"></script>
   <script>
     // === Theater Enhancement: UI Logic ===
     (function () {

@@ -1,0 +1,10 @@
+{
+  "title": "MOSS-Image 提示词编译规则",
+  "source": "https://github.com/Moeblack/moss-image-prompt-skill",
+  "resolvedUrl": "https://raw.githubusercontent.com/Moeblack/moss-image-prompt-skill/main/SKILL.md",
+  "author": "Moeblack",
+  "installedAt": "2026-12-06T00:12:00.000Z",
+  "sha256": "ec1a3f32d47da81d3068da58a5a4e93380f7200f760ec3b207309599c3ab5c35",
+  "bundled": true,
+  "fits": "MOSS"
+}

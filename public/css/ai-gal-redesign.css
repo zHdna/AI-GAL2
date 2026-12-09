@@ -133,49 +133,107 @@
   --gal-inset-side: rgba(255, 255, 255, 0.03);
   --gal-inset-side-opp: rgba(0, 0, 0, 0.2);
   --gal-text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
-  /* [2026-11-29] 可读性增强：默认字体加粗 + 对比度提升 + 降低面板透明度 */
-  --font-weight-base: 700;
+  /* [2026-12-08] 电影感剧场审美统一：去除全局强制加粗与伪粗体，统一中性深墨/柔金令牌 */
+  --font-weight-base: 400;
 }
 
-/* 全局字体加粗 + 文字可读性底衬 */
-body, button, input, select, textarea, .btn, .panel, .sidebar, .topbar,
-label, td, th, .form-control, .modal, .dialog, [role="button"] {
-  font-weight: var(--font-weight-base, 700);
+/* 恢复干净字重层级：正文 400 / 按钮与表单控件 500 / 禁用合成伪粗体 */
+body {
+  font-weight: 400;
+  font-synthesis-weight: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
-input, textarea {
-  font-weight: 600;
+button, .btn, [role="button"], th, label {
+  font-weight: 500;
+}
+input, select, textarea, .form-control, td, .panel, .sidebar, .topbar, .modal, .dialog {
+  font-weight: 400;
 }
 
-/* [2026-11-29] 提升字色对比：正文更亮、次级/muted 提亮 */
+/* [2026-12-08] 统一深墨影院暗色令牌（与 desktop/vn.css 与 mobile/vn.css 保持一致） */
 :root {
-  --text-primary: #F8FBFF;
-  --text-secondary: #D3E2F6;
-  --text-muted: #A9BFDC;
+  --color-accent-300: #EED49B;
+  --color-accent-400: #E6C785;
+  --color-accent-500: #DFBE7A;
+  --color-accent-600: #C6A25A;
+  --color-accent-700: #A8843F;
+  --color-accent-800: #87662B;
+  --text-primary: #EDEBE6;
+  --text-secondary: #A8ABB5;
+  --text-muted: #767B8A;
+  --text-accent: #DFBE7A;
+  --accent: #DFBE7A;
+  --border-color: rgba(255, 255, 255, 0.10);
+  --border-accent: rgba(223, 190, 122, 0.36);
+  --border-glow: rgba(223, 190, 122, 0.16);
+  --accent-08: rgba(223, 190, 122, 0.08);
+  --accent-10: rgba(223, 190, 122, 0.10);
+  --accent-15: rgba(223, 190, 122, 0.15);
+  --accent-25: rgba(223, 190, 122, 0.25);
+  --accent-30: rgba(223, 190, 122, 0.30);
+  --accent-40: rgba(223, 190, 122, 0.40);
+  --accent-50: rgba(223, 190, 122, 0.50);
+  --btn-hover-glow: rgba(223, 190, 122, 0.22);
+  --btn-primary-text: #16120A;
+  --glass-heavy: rgba(16, 19, 26, 0.96);
+  --glass-mid: rgba(17, 20, 27, 0.92);
+  --glass-bg-card: rgba(20, 23, 31, 0.95);
+  --glass-bg-card-hover: rgba(26, 30, 40, 0.97);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-border-strong: rgba(255, 255, 255, 0.15);
+  --bg-primary: #0B0D12;
+  --bg-secondary: #12151D;
+  --bg-tertiary: #181C26;
+  --bg-card: #151822;
+  --bg-card-hover: #1C202D;
+  --bg-input: rgba(14, 17, 24, 0.92);
+  --panel-dark-bg: rgba(16, 19, 26, 0.94);
+  --strip-bg: rgba(16, 19, 26, 0.92);
+  --theme-main-bg: #0B0D12;
+  --theme-dialog-bg: rgba(14, 17, 24, 0.88);
+  --theme-dialog-text: #EDEBE6;
+  --theme-dialog-name: #DFBE7A;
+  --theme-input-bg: rgba(14, 17, 24, 0.92);
+  --body-bg-color: #0B0D12;
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "SFMono-Regular", "Consolas", ui-monospace, monospace;
 }
 
-/* [2026-11-29] 减少透明度：玻璃面板底色更实，避免背景图透过文字 */
-:root {
-  --glass-heavy: rgba(10, 17, 30, 0.97);
-  --glass-mid: rgba(10, 17, 30, 0.96);
-  --glass-bg-card: rgba(17, 25, 45, 0.97);
-  --glass-bg-card-hover: rgba(22, 32, 55, 0.98);
-  --bg-primary: rgba(8, 14, 26, 0.98);
-  --bg-secondary: rgba(12, 20, 35, 0.97);
-  --bg-tertiary: rgba(16, 26, 44, 0.96);
-  --bg-card: rgba(17, 25, 45, 0.97);
-  --bg-card-hover: rgba(22, 32, 55, 0.98);
-  --bg-input: rgba(10, 16, 30, 0.98);
-  --panel-dark-bg: rgba(8, 14, 26, 0.97);
-  --strip-bg: rgba(8, 14, 26, 0.97);
-  --gal-blue-50: rgba(30, 40, 55, 0.98);
-  --gal-blue-100: rgba(35, 45, 62, 0.97);
-  --gal-blue-200: rgba(40, 52, 70, 0.95);
-  --gal-blue-300: rgba(50, 65, 88, 0.90);
-}
-
-/* [2026-11-29] 修正装饰性低透明度文字：从 0.4~0.6 提到 0.75~0.85 */
+/* 修正装饰性低透明度文字 */
 .text-muted-faint, .opacity-40, .opacity-50, .opacity-60 {
-  opacity: 0.75 !important;
+  opacity: 0.72 !important;
+}
+
+/* 暖纸书卷浅色令牌（同时覆盖 data-theme="light" 与旧 theme-mode="light"） */
+html[data-theme="light"],
+html:not([data-theme]) body[theme-mode="light"] {
+  --bg-primary: #F4F1EA;
+  --bg-secondary: #FAF8F3;
+  --bg-tertiary: #EFECE4;
+  --bg-card: #FCFBF7;
+  --bg-card-hover: #F2EEE5;
+  --bg-input: rgba(252, 250, 245, 0.94);
+  --glass-heavy: rgba(252, 250, 245, 0.96);
+  --glass-mid: rgba(251, 249, 244, 0.92);
+  --glass-bg-card: rgba(252, 251, 247, 0.96);
+  --glass-bg-card-hover: rgba(244, 240, 232, 0.98);
+  --glass-border: rgba(28, 32, 42, 0.10);
+  --glass-border-strong: rgba(28, 32, 42, 0.16);
+  --text-primary: #1E222B;
+  --text-secondary: #545B68;
+  --text-muted: #838A96;
+  --text-accent: #9C7228;
+  --accent: #9C7228;
+  --border-color: rgba(28, 32, 42, 0.14);
+  --border-accent: rgba(156, 114, 40, 0.36);
+  --btn-primary-text: #FFFDF8;
+  --theme-main-bg: #F4F1EA;
+  --theme-dialog-bg: rgba(252, 250, 245, 0.92);
+  --theme-dialog-text: #1E222B;
+  --theme-dialog-name: #9C7228;
+  --theme-input-bg: rgba(252, 250, 245, 0.94);
+  --body-bg-color: #F4F1EA;
 }
 
 /* ------------------------------------------------------------
@@ -2589,6 +2647,75 @@ body[theme-mode="light"] select {
 .user-avatar-preview span {
   font-size: 60px;
   color: var(--color-accent-400);
+}
+
+.user-avatar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.user-avatar-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.user-appearance-summary {
+  font-size: 12px;
+  color: var(--text-muted, #9aa4b2);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+#userAppearanceModal {
+  z-index: 260;
+}
+
+.modal-content.modal-appearance {
+  max-width: 560px;
+  width: 92vw;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-content.modal-appearance .modal-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.user-appearance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+
+.user-appearance-grid .form-group {
+  margin-bottom: 0;
+}
+
+.user-appearance-tags-preview {
+  margin: 12px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border-subtle);
+  background: var(--bg-input, rgba(255, 255, 255, 0.04));
+  color: var(--text-muted, #9aa4b2);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (max-width: 520px) {
+  .user-appearance-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ================================================================

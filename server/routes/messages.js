@@ -9,6 +9,7 @@ const { v4: uuidv4 } = require('uuid');
 const { getAffectedRounds, cleanupEventLog } = require('../utils/turnCleanup');
 const brainStore = require('../utils/brainStore');
 const turnState = require('../utils/turnState');
+const generation = require('../utils/generation');
 
 function safeLimit(limit) {
   const n = parseInt(limit);
@@ -27,6 +28,7 @@ module.exports = (db) => {
     try {
       const save = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(conversationId);
       if (!save || !save.save_path) return null;
+      generation.invalidate({ conversationId }, save.save_path);
       const affected = [...(affectedRounds || [])].filter(n => Number(n) > 0).sort((a, b) => a - b);
       const oldUserRound = new Map();
       const newUserRound = new Map();

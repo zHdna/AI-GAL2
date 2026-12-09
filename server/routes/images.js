@@ -6,10 +6,12 @@ const http = require('http');
 const zlib = require('zlib');
 const path = require('path');
 const fs = require('fs');
-const { SETTINGS_ID, ANIMA_PRESET, NOVELAI_PRESET, OPENAI_COMPATIBLE_MODES, EXTERNAL_IMAGE_MODES, EXTERNAL_API_TIMEOUT_MS, DEFAULT_COMFYUI_URL, DEFAULT_GEN_MODE, isPureNaturalGenMode } = require('../constants');
+const { SETTINGS_ID, ANIMA_PRESET, NOVELAI_PRESET, OPENAI_COMPATIBLE_MODES, EXTERNAL_IMAGE_MODES, EXTERNAL_API_TIMEOUT_MS, DEFAULT_COMFYUI_URL, DEFAULT_GEN_MODE, isPureNaturalGenMode, AVATAR_FAILED_RETRY_MS } = require('../constants');
 const { isPathWithin } = require('../utils/pathGuard');
 const savePaths = require('../savePaths');
 const { isUrlSafe } = require('../utils/urlGuard');
+// 生图失败落盘：即发即忘的通路上，控制台日志关窗即失，排查只能靠时间戳考古（见模块头注释）。
+const { logImageFailure } = require('../utils/imageLog');
 const { encrypt, decrypt } = require('../crypto');
 
 // ── API 密钥掩码（安全审计 M2）────────────────────────────────────────────
@@ -1105,7 +1107,7 @@ const imageRoutes = (db) => {
       video_enabled, video_workflow, video_trigger,
       video_positive_node, video_negative_node,
       video_quality_prefix, video_negative_prompt,
-      api_model, quality_prefix, image_size, custom_params } = req.body;
+      api_model, quality_prefix, image_size, custom_params, prompt_skills } = req.body;
     // custom_params: JSON string of generation params (width/height/steps/cfg/sampler/scheduler/seed)
     if (custom_params !== undefined && custom_params !== null && typeof custom_params !== 'string') {
       custom_params = JSON.stringify(custom_params);
@@ -1129,6 +1131,12 @@ const imageRoutes = (db) => {
       video_enabled = on ? '1' : '0';
     } else {
       video_enabled = undefined; // COALESCE：不传就不动
+    }
+    // 生图提示词技能（image_settings.prompt_skills）：只存 id 的 JSON 数组，**最多一个**。
+    // 没装过的 id 也允许保存（用户可能先选后装，或装完再卸载）——读取时按已安装集合过滤。
+    // MOSS / Anima 两个技能二选一：前端限制为单选，这里再兜一层，防止 API 直接传多个。
+    if (prompt_skills !== undefined) {
+      prompt_skills = require('../utils/skills').serializePromptSkill(prompt_skills);
     }
     // 尺寸落库前规范化（前端已经是「宽/高两个格子」，这里是给 API 调用方与历史值兜底）：
     // `1536X1024` → `1536x1024`。anima/sd.cpp 只认小写 x，别的写法会被静默忽略。
@@ -1165,6 +1173,7 @@ const imageRoutes = (db) => {
       api_model=COALESCE(?,api_model),
       quality_prefix=COALESCE(?,quality_prefix),
       image_size=COALESCE(?,image_size),
+      prompt_skills=COALESCE(?,prompt_skills),
       custom_params=COALESCE(?,custom_params)
       WHERE id = ?`)
       .run(mode, comfyui_url, api_url, api_key, model,
@@ -1176,7 +1185,7 @@ const imageRoutes = (db) => {
         video_enabled, video_workflow, video_trigger,
         video_positive_node, video_negative_node,
         video_quality_prefix, video_negative_prompt,
-        api_model, quality_prefix, image_size, custom_params, SETTINGS_ID);
+        api_model, quality_prefix, image_size, prompt_skills, custom_params, SETTINGS_ID);
     res.json({ message: 'Saved' });
   });
 
@@ -1361,7 +1370,7 @@ const imageRoutes = (db) => {
       try {
         // Check if character_name matches the active user (protagonist)
         const userProfile = db.prepare('SELECT * FROM user_profile WHERE is_active = 1 LIMIT 1').get();
-        if (userProfile && userProfile.name === character_name) {
+        if (userProfile && (userProfile.name === character_name || (userProfile.persona_name && userProfile.persona_name === character_name))) {
           console.log('[ImageGen] BLOCKED: portrait generation for protagonist:', character_name);
           return res.json({ message: 'Skipped protagonist portrait', status: 'skipped' });
         }
@@ -1548,6 +1557,10 @@ const imageRoutes = (db) => {
           return;
         }
       } catch (err) {
+        logImageFailure({
+          kind: 'external-api-throw', type, character_name, conversation_id, genMode,
+          message: err.message, stack: err.stack, prompt,
+        });
         console.error('[ImageGen] External API failed (mode=' + genMode + ', NOT falling back to ComfyUI):', {
           message: err.message,
           stack: err.stack,
@@ -1561,6 +1574,11 @@ const imageRoutes = (db) => {
     // 关键修复：openai/stability 模式下外部调用若失败，绝不能静默回退到 ComfyUI，
     // 否则用户明明选了 OpenAI 兼容接口却仍在调用本地 ComfyUI。
     let success = false;
+    // ⚠️ 回收上下文必须提到 try 外面（2026-12-06 修）：原来 recoverOpts / recoverPromptId 声明在
+    //    `else` 分支里，而 catch 的孤儿回收直接引用它们 → ReferenceError('recoverOpts is not defined')，
+    //    「失败也试着回收 ComfyUI 已经画好的图」这条兜底实际上**从来没跑过**。
+    let recoverPromptId = '';
+    let recoverOpts = null;
     if (useComfy) {
     try {
       const workflowFile = getWorkflowFile(type, settings);
@@ -1589,8 +1607,8 @@ const imageRoutes = (db) => {
         // 归属上下文在串行队列外生成；任何失败/回收分支都只能使用这一份标记。
         const markNode = Object.values(workflow).find(node => node && node.inputs && typeof node.inputs.filename_prefix === 'string');
         const markDir = markNode.inputs.filename_prefix.split('/').slice(0, -1).join('/');
-        let recoverPromptId = '';
-        const recoverOpts = { filenamePrefix: markDir ? markDir + '/' + stamp : stamp };
+        recoverPromptId = '';
+        recoverOpts = { filenamePrefix: markDir ? markDir + '/' + stamp : stamp };
         // 提交、等待、下载与画廊登记全部在同一个串行窗口内完成。
         const serialOut = await runComfySerial(async () => {
           recoverPromptId = '';
@@ -1642,10 +1660,14 @@ const imageRoutes = (db) => {
         type, character_name, conversation_id,
         comfyuiUrl, promptHead: (prompt || '').substring(0, 150),
       });
+      logImageFailure({
+        kind: 'comfyui-throw', type, character_name, conversation_id, genMode, comfyuiUrl,
+        message: err.message, stack: err.stack, prompt,
+      });
       // 提交/等待抛错时（典型：/prompt 30 秒超时），ComfyUI 那边很可能已经出图。
       // 先尝试回收孤儿图，避免把一张真实生成的头像换成 profile 默认图。
       try {
-        const n = await recoverOrphanOutputs(db, comfyuiUrl, conversation_id, character_name, { ...recoverOpts, promptId: recoverPromptId });
+        const n = await recoverOrphanOutputs(db, comfyuiUrl, conversation_id, character_name, { ...(recoverOpts || {}), promptId: recoverPromptId });
         if (n > 0) {
           console.warn('[ImageGen] 失败分支中回收了 ' + n + ' 张孤儿图，本轮按成功处理');
           success = true;
@@ -1655,6 +1677,10 @@ const imageRoutes = (db) => {
       //   chat.js 的 pendingFresh 保护（30 分钟）会一直认为「还在生成中」，
       //   于是整段时间内**不会再请求**头像 —— 表现就是头像永远出不来。
       // 写 'failed' 而不是空串：chat.js 对 'failed' 有专门分支，语义也更清楚。
+      // ⚠️ 2026-12-06：'failed' 曾经在 chat.js 里被当成**终态**（两处直接 continue），
+      //    与这里的「下轮可重试」相反 —— 一次抖动 = 这个角色永久没有头像。
+      //    现在两边统一：failed 只是**冷却态**，必须写 failed_at（chat.js 用它算冷却），
+      //    并把错误原文留在 avatar_error 里，下次再失败可以直接看原因。
       if (type === 'portrait' && character_name && conversation_id) {
         try {
           const save = db.prepare('SELECT * FROM saves WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(conversation_id);
@@ -1664,8 +1690,10 @@ const imageRoutes = (db) => {
               const r = JSON.parse(fs.readFileSync(rp, 'utf-8'));
               if (r[character_name] && r[character_name].avatar === 'pending') {
                 r[character_name].avatar = 'failed';
+                r[character_name].failed_at = new Date().toISOString();
+                r[character_name].avatar_error = String((err && err.message) || 'unknown').slice(0, 300);
                 fs.writeFileSync(rp, JSON.stringify(r, null, 2), 'utf-8');
-                console.log('[ImageGen] 头像生成失败，名册标记为 failed（下轮可重试）:', character_name);
+                console.log('[ImageGen] 头像生成失败，名册标记为 failed（' + Math.round(AVATAR_FAILED_RETRY_MS / 60000) + ' 分钟后可重试）:', character_name, r[character_name].avatar_error);
               }
             }
           }
@@ -1673,6 +1701,12 @@ const imageRoutes = (db) => {
       }
     }
     } // end if (useComfy)
+
+    // 走了 ComfyUI 但既没拿到图、也没从孤儿回收里捞到：这条通路**没有**任何名册标记，
+    // 过去连一行日志都不一定留（CG 用角色卡名，头像才有 failed 分支）。落一份盘。
+    if (useComfy && !success) {
+      logImageFailure({ kind: 'comfyui-no-output', type, character_name, conversation_id, genMode, prompt });
+    }
 
     // --- Fallback: use profile image (only meaningful in ComfyUI mode) ---
     if (genMode === 'comfyui' && !success && fallbackTag) {
@@ -2133,6 +2167,9 @@ function updateRoster(savePath, character_name, filename) {
     try { roster = JSON.parse(fs.readFileSync(rosterPath, 'utf-8')); } catch { /* new roster */ }
     if (roster[character_name]) {
       roster[character_name].avatar = filename;
+      // 头像真正落地 → 清掉失败冷却与错误原文，否则下一次会误判成「刚失败过」而继续等冷却。
+      delete roster[character_name].failed_at;
+      delete roster[character_name].avatar_error;
     } else {
       // Entry doesn't exist yet — create minimal entry (shouldn't normally happen since butler pre-creates entries)
       roster[character_name] = { name: character_name, avatar: filename, generated_at: new Date().toISOString() };

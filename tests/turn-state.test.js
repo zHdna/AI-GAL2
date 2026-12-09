@@ -21,6 +21,7 @@ function withEnv(run) {
       world_state TEXT,
       nsfw_hold INTEGER DEFAULT 0,
       nsfw_active INTEGER DEFAULT 0,
+      nsfw_hold_quiet INTEGER DEFAULT 0,
       updated_at TEXT
     );
     CREATE TABLE characters (id TEXT PRIMARY KEY, name TEXT);
@@ -35,16 +36,17 @@ function withEnv(run) {
 }
 
 function seedConv(db, id, state) {
-  db.prepare('INSERT INTO conversations (id, character_id, world_state, nsfw_hold, nsfw_active) VALUES (?, ?, ?, ?, ?)')
-    .run(id, null, JSON.stringify(state.worldState || {}), state.nsfwHold || 0, state.nsfwActive || 0);
+  db.prepare('INSERT INTO conversations (id, character_id, world_state, nsfw_hold, nsfw_active, nsfw_hold_quiet) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id, null, JSON.stringify(state.worldState || {}), state.nsfwHold || 0, state.nsfwActive || 0, state.nsfwHoldQuiet || 0);
 }
 
 function readConv(db, id) {
-  const row = db.prepare('SELECT world_state, nsfw_hold, nsfw_active FROM conversations WHERE id = ?').get(id);
+  const row = db.prepare('SELECT world_state, nsfw_hold, nsfw_active, nsfw_hold_quiet FROM conversations WHERE id = ?').get(id);
   return {
     worldState: JSON.parse(row.world_state || '{}'),
     nsfwHold: Number(row.nsfw_hold) || 0,
     nsfwActive: Number(row.nsfw_active) || 0,
+    nsfwHoldQuiet: Number(row.nsfw_hold_quiet) || 0,
   };
 }
 
@@ -72,13 +74,14 @@ test('captureTurnState 重试同一轮时保留最早快照，不被新状态覆
 test('restoreTurnState 回滚 world_state 与 NSFW 标记', () => withEnv(({ savePath, db }) => {
   seedConv(db, 'conv-c', { worldState: { 信任: 1 }, nsfwHold: 0, nsfwActive: 0 });
   turnState.captureTurnState(db, 'conv-c', savePath, 3, null, null);
-  db.prepare('UPDATE conversations SET world_state = ?, nsfw_hold = ?, nsfw_active = ? WHERE id = ?')
-    .run(JSON.stringify({ 信任: 8 }), 1, 1, 'conv-c');
+  db.prepare('UPDATE conversations SET world_state = ?, nsfw_hold = ?, nsfw_active = ?, nsfw_hold_quiet = ? WHERE id = ?')
+    .run(JSON.stringify({ 信任: 8 }), 1, 1, 2, 'conv-c');
   assert.equal(turnState.restoreTurnState(db, 'conv-c', savePath, 3), true);
   const after = readConv(db, 'conv-c');
   assert.deepEqual(after.worldState, { 信任: 1 });
   assert.equal(after.nsfwHold, 0);
   assert.equal(after.nsfwActive, 0);
+  assert.equal(after.nsfwHoldQuiet, 0, 'hold 保险丝计数也必须随快照回滚');
 }));
 
 test('restoreTurnState 无快照且未传 snapshot 时安全返回 false', () => withEnv(({ savePath, db }) => {
@@ -89,12 +92,13 @@ test('restoreTurnState 无快照且未传 snapshot 时安全返回 false', () =>
 
 test('restoreTurnState 接受调用方显式传入的快照', () => withEnv(({ savePath, db }) => {
   seedConv(db, 'conv-e', { worldState: { 信任: 7 } });
-  const ok = turnState.restoreTurnState(db, 'conv-e', savePath, 4, { worldState: { 信任: 0 }, nsfwHold: 2, nsfwActive: 1 });
+  const ok = turnState.restoreTurnState(db, 'conv-e', savePath, 4, { worldState: { 信任: 0 }, nsfwHold: 2, nsfwActive: 1, nsfwHoldQuiet: 3 });
   assert.equal(ok, true);
   const after = readConv(db, 'conv-e');
   assert.deepEqual(after.worldState, { 信任: 0 });
   assert.equal(after.nsfwHold, 2);
   assert.equal(after.nsfwActive, 1);
+  assert.equal(after.nsfwHoldQuiet, 3);
 }));
 
 test('restoreAfterRemainingRounds 按剩余轮次定位到下一轮快照', () => withEnv(({ savePath, db }) => {
@@ -135,4 +139,42 @@ test('四位以上轮次编号的快照文件名保持可读', () => withEnv(({ 
   store.writeStateSnapshot(savePath, 12345, { worldState: {} });
   assert.ok(fs.existsSync(path.join(savePath, 'brain', 'state-12345.json')));
   assert.deepEqual(store.readStateSnapshot(savePath, 12345), { worldState: {} });
+}));
+
+test('captureTurnState 原样快照名册文本，restore 逐字节回滚', () => withEnv(({ savePath, db }) => {
+  seedConv(db, 'conv-roster-a', { worldState: { 信任: 1 } });
+  fs.mkdirSync(savePath, { recursive: true });
+  const rosterPath = path.join(savePath, 'character_roster.json');
+  const rosterText = '{\r\n  "诺诺": { "avatar": "old.png", "备注": "保留空白与顺序" }\r\n}\r\n';
+  fs.writeFileSync(rosterPath, rosterText, 'utf8');
+  const snap = turnState.captureTurnState(db, 'conv-roster-a', savePath, 1, null, null);
+  assert.equal(snap.rosterText, rosterText, '必须是磁盘原文，不是 JSON 重新序列化结果');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(savePath, 'brain', 'state-0001.json'), 'utf8'));
+  assert.equal(onDisk.rosterText, rosterText, '名册原文必须随快照落盘');
+  fs.writeFileSync(rosterPath, '{"诺诺":{"avatar":"new.png"}}', 'utf8');
+  assert.equal(turnState.restoreTurnState(db, 'conv-roster-a', savePath, 1), true);
+  assert.equal(fs.readFileSync(rosterPath, 'utf8'), rosterText);
+}));
+
+test('名册缺失时快照 rosterText 为 null，回滚删除期间新建的名册', () => withEnv(({ savePath, db }) => {
+  seedConv(db, 'conv-roster-b', { worldState: {} });
+  const snap = turnState.captureTurnState(db, 'conv-roster-b', savePath, 1, null, null);
+  assert.equal(snap.rosterText, null);
+  fs.mkdirSync(savePath, { recursive: true });
+  const rosterPath = path.join(savePath, 'character_roster.json');
+  fs.writeFileSync(rosterPath, '{"新角色":{"avatar":"new.png"}}', 'utf8');
+  assert.equal(turnState.restoreTurnState(db, 'conv-roster-b', savePath, 1), true);
+  assert.equal(fs.existsSync(rosterPath), false, '回滚到没有名册的时点应移除新建文件');
+  assert.equal(turnState.restoreTurnState(db, 'conv-roster-b', savePath, 1), true, '重复回滚应幂等');
+}));
+
+test('旧快照没有 rosterText 时保持当前名册不变（向后兼容）', () => withEnv(({ savePath, db }) => {
+  seedConv(db, 'conv-roster-c', { worldState: { 信任: 2 } });
+  store.writeStateSnapshot(savePath, 2, { worldState: { 信任: 2 } });
+  fs.mkdirSync(savePath, { recursive: true });
+  const rosterPath = path.join(savePath, 'character_roster.json');
+  const current = '{"诺诺":{"avatar":"current.png"}}';
+  fs.writeFileSync(rosterPath, current, 'utf8');
+  assert.equal(turnState.restoreTurnState(db, 'conv-roster-c', savePath, 2), true);
+  assert.equal(fs.readFileSync(rosterPath, 'utf8'), current);
 }));

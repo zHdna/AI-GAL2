@@ -202,7 +202,7 @@
       if (p.avatar) return p.avatar;
     }
     var entry = rosterOf(name);
-    if (entry && entry.avatar && entry.avatar !== 'pending') {
+    if (entry && entry.avatar && entry.avatar !== 'pending' && entry.avatar !== '已有头像' && entry.avatar !== 'failed') {
       return entry.avatar.charAt(0) === '/' ? entry.avatar : '/api/saves/' + saveId() + '/avatar/' + encodeURIComponent(name);
     }
     return '';
@@ -797,7 +797,13 @@
     var token = ++stageToken;
     var full = String(url || '');
     var thumb = (typeof window.thumbUrl === 'function') ? window.thumbUrl(full, 384) : full;
+    var amb = byId('cgAmbient');
     if (img.getAttribute('src') !== thumb) img.setAttribute('src', thumb);   /* 1) 缩略图先上屏 */
+    if (amb) {
+      if (amb.getAttribute('src') !== thumb) amb.setAttribute('src', thumb);
+      amb.style.display = '';
+      amb.dataset.empty = '';
+    }
     if (thumb === full) return;                     /* 认不出的 URL（外链/卡面）：一步到位 */
     var pre = new Image();
     pre.decoding = 'async';
@@ -843,6 +849,12 @@
       img.removeAttribute('src');
       img.style.display = 'none';
       img.dataset.empty = '1';
+      var amb = byId('cgAmbient');
+      if (amb) {
+        amb.removeAttribute('src');
+        amb.style.display = 'none';
+        amb.dataset.empty = '1';
+      }
       app.classList.remove('has-cg');
     }
     updateChips();   /* ← 画面角标跟着当前背景那张走（手动翻页时也要立刻跟上） */
@@ -1017,18 +1029,33 @@
   /* 导入角色卡：由左侧游戏列表底部的 #btnImportCharacter 负责（app.js 自己绑了它 —— 外壳 DOM
      在文档里排在旧界面之前，所以 app.js 取到的就是这颗按钮），这里不再重复绑。 */
 
-  /* ---------------- 6. 主题 / 字号 / 隐藏 UI ---------------- */
+  /* ---------------- 6. 主题 / 字号 / 阅读体 / 隐藏 UI ---------------- */
   var themeMode = 'dark';
   function setTheme(mode, quiet) {
     themeMode = mode === 'light' ? 'light' : 'dark';
     html.setAttribute('data-theme', themeMode);
     if (body) body.setAttribute('theme-mode', themeMode);
     try { localStorage.setItem('rp-theme-mode', themeMode); } catch (e) { }
-    txt($('#btnTheme .ic, #btnTheme i', app) || byId('btnTheme'), themeMode === 'light' ? '☀' : '☾');
     var b = byId('btnTheme');
-    if (b) b.textContent = themeMode === 'light' ? '☀' : '☾';
-    if (!quiet) toast(themeMode === 'light' ? '浅色主题' : '深色主题');
+    if (b && !b.querySelector('svg')) b.textContent = themeMode === 'light' ? '☀' : '☾';
+    if (!quiet) toast(themeMode === 'light' ? '暖纸浅色主题' : '深墨暗色主题');
   }
+
+  /* 本地正文阅读体（零网络字体）：清晰黑体 sans / 书卷宋体 serif */
+  var STORY_FONT_KEY = 'dsh.desktopvn.storyFont';
+  function applyStoryFont(mode, quiet) {
+    var m = mode === 'serif' ? 'serif' : 'sans';
+    html.setAttribute('data-story-font', m);
+    $$('#storyFontToggle button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.storyFont === m);
+    });
+    try { localStorage.setItem(STORY_FONT_KEY, m); } catch (e) { }
+    if (!quiet) toast(m === 'serif' ? '正文阅读体：书卷宋体（本地）' : '正文阅读体：清晰黑体（本地）');
+  }
+  try { applyStoryFont(localStorage.getItem(STORY_FONT_KEY) || 'sans', true); } catch (e) { applyStoryFont('sans', true); }
+  $$('#storyFontToggle button').forEach(function (b) {
+    on(b, 'click', function () { applyStoryFont(b.dataset.storyFont); });
+  });
   /* app.js 的预设主题会写同一个 data-theme 属性，这里守住明/暗两态 */
   new MutationObserver(function () {
     if (html.getAttribute('data-theme') !== themeMode) html.setAttribute('data-theme', themeMode);
@@ -1062,8 +1089,12 @@
 
   function setHideUI(on2) {
     app.classList.toggle('ui-gone', on2);
-    var b = byId('btnHideUI');
-    if (b) b.textContent = on2 ? '⛶ 显示UI' : '⛶ 隐藏UI';
+    var lbl = byId('hideUiLabel');
+    if (lbl) lbl.textContent = on2 ? '显示' : '纯赏';
+    else {
+      var b = byId('btnHideUI');
+      if (b && !b.querySelector('svg')) b.textContent = on2 ? '⛶ 显示UI' : '⛶ 隐藏UI';
+    }
     toast(on2 ? '已隐藏界面（按 H 恢复）' : '界面已恢复');
   }
 
@@ -1312,11 +1343,11 @@
   function syncSidebarGlyph() {
     var sb = byId('leftSidebar');
     var b = byId('btnExpandSidebar');
-    /* 顶端图标：折叠态 ▶（点开列表）/ 展开态 ◀（收起）。
-       原来是 emoji 文件夹（📂 折叠 / 📁 展开），两个字形状太接近、不易辨认，改成方向明确的箭头。
-       注意：这个字符是 JS 维护的（下面那个观察器会在侧栏 class 一变时重设），
-       光改 index.html 里的初始文字会被这里覆盖掉。 */
-    if (b && sb) b.textContent = sb.classList.contains('expanded') ? '◀' : '▶';
+    if (!b || !sb) return;
+    var exp = sb.classList.contains('expanded');
+    b.classList.toggle('is-expanded', exp);
+    b.setAttribute('data-tip', exp ? '收起游戏列表' : '展开游戏列表');
+    if (!b.querySelector('svg')) b.textContent = exp ? '◀' : '▶';
   }
   new MutationObserver(syncSidebarGlyph).observe(byId('leftSidebar') || app, { attributes: true, attributeFilter: ['class'] });
 
@@ -1424,7 +1455,7 @@
     if (!b) return;
     var enabled = ttsEnabled();
     b.classList.toggle('disabled', !enabled);
-    b.innerHTML = (enabled ? '🔊' : '🔇') + ' 语音';
+    if (!b.querySelector('svg')) b.innerHTML = (enabled ? '🔊' : '🔇') + ' 语音';
     b.setAttribute('data-tip', enabled
       ? '语音朗读（V）· 点击重播本段'
       : '系统设置中未打开 TTS —— 请在设置中打开 TTS');
@@ -2764,13 +2795,32 @@
   })();
 
   on(byId('btnAuto'), 'click', function () { setAuto(!S.auto); });
-  on(byId('btnSkip'), 'click', function () { S.cur = S.segs.length - 1; render(); toast('已跳到本轮最后一段'); });
+  on(byId('btnSkip'), 'click', function () { closeMenu(); S.cur = S.segs.length - 1; render(); toast('已跳到本轮最后一段'); });
   /* 逐段演出：上一段 / 下一段（设计稿里这两个按钮的绑定属于演示脚本，生产必须在外壳里重新绑） */
   on(byId('btnNext'), 'click', function (e) { e.stopPropagation(); go(1); });
   on(byId('btnPrev'), 'click', function (e) { e.stopPropagation(); go(-1); });
-  on(byId('btnConsole'), 'click', function () { renderConsole(); openSheet('sheetConsole'); });
+  on(byId('btnConsole'), 'click', function () { closeMenu(); renderConsole(); openSheet('sheetConsole'); });
   on(byId('btnHist'), 'click', function () { renderHistory(); openSheet('sheetHist'); });
   on(byId('toolHist'), 'click', function () { renderHistory(); openSheet('sheetHist'); });
+
+  /* 对话框右上「更多 ⋯」菜单开关（收纳重新生成 / 重画 CG / 重画视频） */
+  (function () {
+    var btn = byId('btnDlgMore');
+    var menuEl = byId('dlgMoreMenu');
+    if (!btn || !menuEl) return;
+    on(btn, 'click', function (e) {
+      e.stopPropagation();
+      menuEl.classList.toggle('open');
+    });
+    $$('.more-act', menuEl).forEach(function (item) {
+      on(item, 'click', function () { menuEl.classList.remove('open'); });
+    });
+    document.addEventListener('click', function (e) {
+      if (!menuEl.classList.contains('open')) return;
+      if (e.target.closest && e.target.closest('#dlgMoreWrap')) return;
+      menuEl.classList.remove('open');
+    });
+  })();
   on(byId('saveSwitch'), 'click', function (e) {
     e.stopPropagation();
     var x = byId('btnExpandSidebar');

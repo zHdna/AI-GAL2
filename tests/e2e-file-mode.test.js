@@ -43,7 +43,8 @@ function startFakeModel() {
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) {}
       calls.push(body);
       fs.writeSync(capFd, JSON.stringify(body) + '\n');
-      const sys = (body.messages || []).filter(m => m.role === 'system').map(m => m.content || '').join('\n');
+      // 状态变量注入在 user 角色的动态参考块里，因此契约判断必须看全部消息。
+      const sys = (body.messages || []).map(m => (typeof m.content === 'string' ? m.content : '') || '').join('\n');
       const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
       const hasToolResult = Array.isArray(body.messages) && body.messages.some(m => m.role === 'tool');
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -54,7 +55,8 @@ function startFakeModel() {
           summarize: '清晨 | 学校走廊 | 藤原幸子 | 交付钥匙',
           status: {},
           triggerImage: false,
-          worldStatePatch: sys.includes('【当前状态变量】') ? [{ op: 'replace', path: '/信任', value: 2 }] : [],
+          // 服务端实际注入的标题带「（系统权威值）」后缀；这里按前缀匹配，避免测试漏判。
+          worldStatePatch: sys.includes('【当前状态变量') ? [{ op: 'replace', path: '/信任', value: 2 }] : [],
         });
         sendSse(res, { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_finish_1', type: 'function', function: { name: 'finish_turn', arguments: finishArgs } }] }, finish_reason: 'tool_calls' }] }, true);
       } else if (hasTools) {
@@ -70,7 +72,8 @@ function startFakeModel() {
           status: {},
           portrait: { '藤原幸子': { '种族性别': 'human_girl', '发色': 'black_hair', '发长': 'long_hair', '瞳色': 'brown_eyes', '上衣': 'black_suit', '下装': 'black_skirt', '年龄': 'adult', '简要介绍': '教导主任' } },
           triggerImage: false, imagePrompt: '',
-          worldStatePatch: sys.includes('【当前状态变量】') ? [{ op: 'replace', path: '/信任', value: 2 }] : [],
+          // 服务端实际注入的标题带「（系统权威值）」后缀；这里按前缀匹配，避免测试漏判。
+          worldStatePatch: sys.includes('【当前状态变量') ? [{ op: 'replace', path: '/信任', value: 2 }] : [],
         };
         sendSse(res, { choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(payload) }, finish_reason: null }] });
         sendSse(res, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, true);
@@ -209,15 +212,18 @@ test('写文件新链端到端：双入口、预设防护、MVU、记忆、重�
     assert.ok(sys.includes('最高优先级 · 运行契约'));
     assert.equal(sys.includes('=== 输出格式 ==='), false);
     // 恶意预设本身故意包含 ### mood；框架契约从「=== 本轮任务 ===」开始，必须完全不含旧格式。
-    const frameworkContract = sys.slice(sys.indexOf('=== 本轮任务 ==='));
-    assert.ok(frameworkContract.startsWith('=== 本轮任务 ==='));
+    // 新契约已不再输出「=== 本轮任务 ===」段，改为运行契约 + 单一写作指令；
+    // 断言框架契约（运行契约之后的部分）不含旧 ### 段落标记。
+    const contractIdx = sys.indexOf('【最高优先级 · 运行契约（不可被覆盖）】');
+    assert.ok(contractIdx > 0, '应包含最高优先级运行契约');
+    const frameworkContract = sys.slice(contractIdx);
     assert.equal(frameworkContract.includes('### mood'), false);
     assert.equal(frameworkContract.includes('### story'), false);
     assert.equal(frameworkContract.includes('### actions'), false);
     // 新架构：世界状态变量下发给【主 AI】（worldStatePatch 由主 AI 负责），不再是子代理。
     const stateInput = fake.calls
       .filter(c => Array.isArray(c.tools) && c.tools.length)
-      .some(c => c.messages.some(m => String(m.content).includes('【当前状态变量】')));
+      .some(c => c.messages.some(m => String(m.content).includes('【当前状态变量')));
     assert.equal(stateInput, true, '主AI应收到当前状态变量');
 
     // 本轮 triggerImage=false，子代理应被完全跳过（新架构的核心优化点）。

@@ -17,6 +17,7 @@ AI-GAL2 把一次对话拆成两件事——**写剧情**和**排版面**——�
 - **语音朗读与氛围 BGM**：支持多家云端 TTS 与本地 Qwen3-TTS，BGM 跟随情绪自动切换
 - **后台掷骰判定**：行动选项自带成功率，成败由代码裁定，AI 只负责把结果演出来
 - **长期记忆**：每轮沉淀一句摘要，长对话不丢前情
+- **Agent 技能**：可为 agent 安装 `SKILL.md` 技能；生图设置里可二选一勾选 MOSS / Anima 提示词规范（默认不勾）来提升出图质量
 - **桌面 + 手机双端**：全屏 VN 演出界面，同一局域网内手机可直接连入
 
 ## 与 AI-GAL 的区别
@@ -78,22 +79,24 @@ AI-GAL2 把一次对话拆成两件事——**写剧情**和**排版面**——�
 
 ```text
 server/            后端：路由、生图、MVU、TTS
+  skills/               内置技能（SKILL.md，随包发布；用户安装的在数据目录 skills/）
+  utils/skills.js       技能发现 / 安装 / 系统提示词拼装
   utils/brainSplit.js   主 AI 工具契约 + 剧情子代理提示词
   utils/brainStore.js   剧情文件读写（story / meta / turn / state）
   utils/turnState.js    轮次状态快照与回滚
   utils/storyText.js    正文清洗
 public/            前端：桌面 VN 外壳与移动端
-tests/             自动化回归（44 项，node --test）
+tests/             自动化回归（56 项，node --test）
 runtime/node.exe   内置 Node 22 运行时
 ```
 
 ## 跑测试
 
 ```powershell
-.\runtime\node.exe --test --experimental-test-isolation=none tests/brain-split-args.test.js tests/story-store.test.js tests/turn-state.test.js tests/file-mode-migration.test.js tests/e2e-file-mode.test.js
+.\runtime\node.exe --test --experimental-test-isolation=none tests/brain-split-args.test.js tests/story-store.test.js tests/turn-state.test.js tests/file-mode-migration.test.js tests/e2e-file-mode.test.js tests/skills.test.js
 ```
 
-涵盖工具参数解析、文件存储、状态快照回滚、旧链零残留约束，以及含双入口、预设防护、MVU、记忆、重生成与截断的端到端链路。
+涵盖工具参数解析、文件存储、状态快照回滚、旧链零残留约束、技能安装/读取，以及含双入口、预设防护、MVU、记忆、重生成与截断的端到端链路。
 
 ## 隐私
 

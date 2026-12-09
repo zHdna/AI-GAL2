@@ -361,3 +361,26 @@ test('buildButlerResult 中场景 CG 与 NSFW 结束空镜互斥', () => {
   assert.equal(noPrompt.nsfwEnd, true);
   assert.equal(noPrompt.sceneImagePrompt, '');
 });
+test('行动选项归属：子代理输入默认禁止补选项，主AI缺失时才放行（2026-12-09）', () => {
+  // 主 AI 已给出选项 → 输入明确写「否」，子代理契约要求 actions 必须为 []
+  const given = split.buildStoryAgentInput({ narrative: '正文', sceneState: '日常' });
+  assert.ok(given.includes('【主AI未给出行动选项】否'));
+  assert.equal(given.includes('【主AI未给出行动选项】是'), false);
+  // 主 AI 没给 → 输入写「是」，由子代理兜底补齐
+  const missing = split.buildStoryAgentInput({ narrative: '正文', sceneState: '日常', needActions: true });
+  assert.ok(missing.includes('【主AI未给出行动选项】是'));
+  // 契约本体：JSON 形状带 actions，且明确「默认不归子代理」
+  assert.ok(split.MERGED_AGENT_SYS.includes('"actions":[]'));
+  assert.ok(split.MERGED_AGENT_SYS.includes('行动选项**默认也归主 AI**'));
+  assert.ok(split.MERGED_AGENT_SYS.includes('绝不**替主 AI 编选项'));
+});
+
+test('子代理兜底的 actions 与主 AI 字段走同一套归一化', () => {
+  const r = split.buildButlerResult({
+    mood: 'relaxed',
+    actions: ['--1、「潜入【成功率 90%】」', { text: '交涉（成功率 120%）' }, null],
+  });
+  assert.deepEqual(r.actions, ['潜入【成功率 90%】', '交涉【成功率 95%】']);
+  assert.deepEqual(split.buildButlerResult({ actions: [] }).actions, []);
+  assert.deepEqual(split.buildButlerResult({}).actions, []);
+});

@@ -2,17 +2,21 @@
 const fs = require('fs');
 const path = require('path');
 const brainStore = require('./brainStore');
+const { ROSTER_FILE } = require('../constants');
 
 function parseJson(raw, fallback) {
   try { return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; }
 }
 
 function readConversationState(db, conversationId) {
-  const row = db.prepare('SELECT world_state, nsfw_hold, nsfw_active FROM conversations WHERE id = ?').get(conversationId) || {};
+  // nsfw_hold_quiet 也快照/回滚：「连续无信号轮数」是 hold 保险丝的依据，回滚时必须一起还原，
+  // 否则回滚到 NSFW 楼层后计数器仍是旧值，可能立刻触发强制解除（或反过来永远解不掉）。
+  const row = db.prepare('SELECT world_state, nsfw_hold, nsfw_active, nsfw_hold_quiet FROM conversations WHERE id = ?').get(conversationId) || {};
   return {
     worldState: parseJson(row.world_state, {}),
     nsfwHold: Number(row.nsfw_hold) || 0,
     nsfwActive: Number(row.nsfw_active) || 0,
+    nsfwHoldQuiet: Number(row.nsfw_hold_quiet) || 0,
   };
 }
 
@@ -28,6 +32,17 @@ function readMvuVariables(character, conv, savePath) {
   } catch (e) { return null; }
 }
 
+/** 名册按字节原文快照；文件确实不存在时为 null（与空文件区分）。 */
+function readRosterText(savePath) {
+  if (!savePath) return null;
+  try {
+    return fs.readFileSync(path.join(savePath, ROSTER_FILE), 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 function captureTurnState(db, conversationId, savePath, round, character, conv) {
   if (!conversationId || !savePath || !(Number(round) > 0)) return null;
   // 重试同一轮时保留最早快照，不能把已修改的状态覆盖成新的基线。
@@ -38,7 +53,9 @@ function captureTurnState(db, conversationId, savePath, round, character, conv) 
     worldState: state.worldState || {},
     nsfwHold: state.nsfwHold,
     nsfwActive: state.nsfwActive,
+    nsfwHoldQuiet: state.nsfwHoldQuiet,
     mvuVariables: readMvuVariables(character, conv, savePath),
+    rosterText: readRosterText(savePath),
   };
   brainStore.writeStateSnapshot(savePath, round, snapshot);
   return snapshot;
@@ -48,8 +65,19 @@ function restoreTurnState(db, conversationId, savePath, round, snapshot) {
   if (!conversationId || !savePath || !(Number(round) > 0)) return false;
   const snap = snapshot || brainStore.readStateSnapshot(savePath, round);
   if (!snap) return false;
-  db.prepare('UPDATE conversations SET world_state = ?, nsfw_hold = ?, nsfw_active = ?, updated_at = datetime(\'now\') WHERE id = ?')
-    .run(JSON.stringify(snap.worldState || {}), Number(snap.nsfwHold) || 0, Number(snap.nsfwActive) || 0, conversationId);
+  db.prepare('UPDATE conversations SET world_state = ?, nsfw_hold = ?, nsfw_active = ?, nsfw_hold_quiet = ?, updated_at = datetime(\'now\') WHERE id = ?')
+    .run(JSON.stringify(snap.worldState || {}), Number(snap.nsfwHold) || 0, Number(snap.nsfwActive) || 0,
+      Number(snap.nsfwHoldQuiet) || 0, conversationId);
+  // 旧快照没有 rosterText 字段时保持兼容：不猜测、不改动当前名册。
+  if (Object.prototype.hasOwnProperty.call(snap, 'rosterText')) {
+    const rosterPath = path.join(savePath, ROSTER_FILE);
+    if (snap.rosterText === null) {
+      try { fs.unlinkSync(rosterPath); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+    } else if (typeof snap.rosterText === 'string') {
+      fs.mkdirSync(savePath, { recursive: true });
+      fs.writeFileSync(rosterPath, snap.rosterText, 'utf8');
+    }
+  }
   try {
     const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
     const char = conv && conv.character_id ? db.prepare('SELECT * FROM characters WHERE id = ?').get(conv.character_id) : null;

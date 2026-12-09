@@ -125,6 +125,8 @@ const ProviderAPI = {
 // ============ User Profile ============
 
 const UserAPI = {
+  /** 获取用户外貌下拉选项（中文标签与英文生图 tag 映射） */
+  getAppearanceOptions() { return request('/user/appearance-options'); },
   /** 获取所有用户 */
   list() { return request('/user'); },
   /** 获取当前激活用户 */
@@ -136,9 +138,15 @@ const UserAPI = {
   /** 更新用户 */
   update(id, data) { return request(`/user/${id}`, { method: 'PUT', body: data }); },
   /** 删除用户 */
-  delete(id) { return request(`/user/${id}`, { method: 'DELETE' }); },
+  delete(id, ctx) {
+    const qs = new URLSearchParams();
+    if (ctx && ctx.conversation_id) qs.set('conversation_id', ctx.conversation_id);
+    if (ctx && ctx.save_id) qs.set('save_id', ctx.save_id);
+    const q = qs.toString();
+    return request(`/user/${id}${q ? '?' + q : ''}`, { method: 'DELETE' });
+  },
   /** 激活用户 */
-  activate(id) { return request(`/user/${id}/activate`, { method: 'POST' }); },
+  activate(id, data) { return request(`/user/${id}/activate`, { method: 'POST', body: data || {} }); },
   /** 上传头像 */
   uploadAvatar(id, file) {
     const fd = new FormData();
@@ -469,6 +477,100 @@ const MessageAPI = {
 
 // ============ Chat (AI Completion) ============
 
+/**
+ * 按 SSE 规范解析文本帧。独立于 ChatAPI，便于只做静态检查，也避免每次重连时重置解析器。
+ * 正确处理：UTF-8 跨 chunk、CRLF / CR / LF、多行 data、event 与 data 的顺序、无空行结尾的尾帧，
+ * 以及最后一个 chunk 里的半角/全角空白。注释行（心跳）不会误触发事件。
+ */
+class ChatSSEParser {
+  constructor(onEvent) {
+    this.onEvent = onEvent;
+    this.buffer = '';
+    this.eventType = '';
+    this.dataLines = [];
+    this.pendingCR = false;
+  }
+
+  push(chunk) {
+    if (chunk === undefined || chunk === null || chunk === '') return;
+    this.buffer += String(chunk);
+
+    // CRLF 可能被网络 chunk 从中间切开：先吞掉上一帧末尾 CR 后紧跟的 LF。
+    if (this.pendingCR) {
+      if (this.buffer.startsWith('\n')) this.buffer = this.buffer.slice(1);
+      this.pendingCR = false;
+    }
+
+    let start = 0;
+    for (let i = 0; i < this.buffer.length; i++) {
+      const ch = this.buffer[i];
+      if (ch !== '\r' && ch !== '\n') continue;
+
+      const line = this.buffer.slice(start, i);
+      if (ch === '\r') {
+        if (i + 1 >= this.buffer.length) this.pendingCR = true;
+        else if (this.buffer[i + 1] === '\n') i++;
+      }
+      this._line(line);
+      start = i + 1;
+    }
+    this.buffer = this.buffer.slice(start);
+  }
+
+  flush() {
+    if (this.buffer.endsWith('\r')) {
+      this.buffer = this.buffer.slice(0, -1);
+      this.pendingCR = true;
+    }
+    if (this.buffer) {
+      const tail = this.buffer;
+      this.buffer = '';
+      this._line(tail);
+    }
+    this.pendingCR = false;
+    this._dispatch();
+  }
+
+  _line(line) {
+    // 空行 = 一个 SSE 事件的边界；未闭合的尾帧在 flush() 里兜底。
+    if (line === '') {
+      this._dispatch();
+      return;
+    }
+    if (line.startsWith(':')) return; // SSE 注释 / 供应商心跳
+
+    const colon = line.indexOf(':');
+    let field;
+    let value;
+    if (colon === -1) {
+      field = line;
+      value = '';
+    } else {
+      field = line.slice(0, colon);
+      value = line.slice(colon + 1);
+      if (value.startsWith(' ')) value = value.slice(1);
+    }
+
+    if (field === 'event') this.eventType = value;
+    else if (field === 'data') this.dataLines.push(value);
+    // id / retry 以及未知字段按规范忽略。
+  }
+
+  _dispatch() {
+    const eventType = this.eventType || 'message';
+    const payload = this.dataLines.join('\n');
+    this.eventType = '';
+    this.dataLines = [];
+    if (!payload) return;
+
+    let data = payload;
+    if (payload.trim() !== '[DONE]') {
+      try { data = JSON.parse(payload); } catch { /* 非 JSON 数据：交给回调按原字符串处理 */ }
+    }
+    this.onEvent(eventType, data);
+  }
+}
+
 const ChatAPI = {
   /**
    * 发送消息并获取 AI 回复（非流式）
@@ -502,6 +604,11 @@ const ChatAPI = {
    * @param {number} [callbacks.rollRate] - Roll 点：所选项的成功率（点选项时传）
    * @param {boolean} [callbacks.rollFromOption] - Roll 点：本次是否为"点选项"（false/缺省 = 手动输入）
    * @param {function} [callbacks.onRollResult] - Roll 点判定已出 (data: {outcome, rate, label, badge}) => void
+   * @param {function} [callbacks.onStoryDelta] - 正文增量 (data: {delta, turn, reset?}) => void
+   * @param {function} [callbacks.onStoryReset] - 同轮正文重置 (data: {turn, reset:true}) => void
+   * @param {function} [callbacks.onMediaReady] - 后台媒体局部快照 (data: {turn, message_id, imagePending, images, portraits, formatted?}) => void
+   * @param {function} [callbacks.waitsForMedia] - done 后是否还有需要等待的媒体事件
+   * @param {number} [callbacks.mediaWaitMs] - done 后等待媒体事件的最长毫秒数（默认 15000）
    * @returns {Promise<void>}
    */
   async stream(conversationId, content, providerId, callbacks = {}) {
@@ -534,100 +641,136 @@ const ChatAPI = {
 
       reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
-      let currentEventType = '';
-      // 是否收到过终止事件（done / error / aborted）。收不到就说明这条流是被掐断的
-      // （服务端中止、连接断开、进程被杀）—— 见循环后面的兜底。
+      // 是否收到过终止事件（done / error / aborted）。done 之后仍接收后台 media_ready。
       let sawTerminal = false;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) {
-            // Empty line = end of SSE event
-            currentEventType = '';
-            continue;
+      let sawDone = false;
+      let mediaSettled = false;
+      let mediaSettleTimer = null;
+      let mediaWaitPromise = null;
+      let cancelMediaWait = null;
+      const armMediaSettle = () => {
+        if (!sawDone || mediaSettled || !callbacks.onMediaReady) return;
+        clearTimeout(mediaSettleTimer);
+        // 等待窗口内允许调用方主动取消；停止/切档时不用空等整个超时。
+        mediaWaitPromise = new Promise(resolve => { cancelMediaWait = resolve; });
+        callbacks.cancelMediaWait = () => {
+          if (cancelMediaWait) cancelMediaWait();
+        };
+        mediaWaitPromise.then(() => {
+          mediaSettled = true;
+        });
+        // 后台导演可能比回合 SSE 活得更久；只在确实有待确认图片时短暂等帧，
+        // 后端若在 done 后立即 EOF，reader.read() 会立刻结束，不会空等。
+        const waitMs = callbacks.waitsForMedia?.()
+          ? Math.min(60000, Math.max(1000, Number(callbacks.mediaWaitMs) || 15000))
+          : 250;
+        mediaSettleTimer = setTimeout(() => {
+          if (cancelMediaWait) cancelMediaWait();
+        }, waitMs);
+      };
+      const parser = new ChatSSEParser((eventType, data) => {
+        const obj = data && typeof data === 'object' ? data : {};
+        const dispatch = (name, payload) => {
+          if (typeof callbacks[name] === 'function') callbacks[name](payload);
+        };
+        switch (eventType) {
+          case 'user_message':
+            dispatch('onUserMessage', data);
+            return;
+          case 'turn_removed':
+            dispatch('onTurnRemoved', data);
+            return;
+          case 'roll_result':
+            dispatch('onRollResult', data);
+            return;
+          case 'token':
+            if (obj.token !== undefined) dispatch('onToken', obj.token);
+            return;
+          case 'reasoning':
+            if (obj.token !== undefined) dispatch('onReasoning', obj.token);
+            return;
+          case 'story_delta': {
+            // 唯一正文增量通道：{delta, turn, reset?}。
+            if (obj.reset === true) dispatch('onStoryReset', data);
+            const delta = obj.delta !== undefined ? obj.delta
+              : (obj.text !== undefined ? obj.text : (obj.content !== undefined ? obj.content : ''));
+            if (delta !== undefined && delta !== null && String(delta) !== '') dispatch('onStoryDelta', data);
+            return;
           }
-
-          if (trimmed.startsWith('event: ')) {
-            currentEventType = trimmed.slice(7).trim();
-            continue;
+          case 'media_ready': {
+            // 后台媒体局部快照，不是新的正文结果。done 之后仍可到达。
+            dispatch('onMediaReady', data);
+            mediaSettled = true;
+            clearTimeout(mediaSettleTimer);
+            if (cancelMediaWait) cancelMediaWait();
+            return;
           }
-
-          if (trimmed.startsWith('data: ')) {
-            const dataStr = trimmed.slice(6);
-            try {
-              const data = JSON.parse(dataStr);
-
-              switch (currentEventType) {
-                case 'user_message':
-                  callbacks.onUserMessage?.(data);
-                  break;
-                case 'turn_removed':
-                  // 「重新生成」：后端已删掉本轮旧回复（含管家处理结果），前端据此精确移除那一楼
-                  callbacks.onTurnRemoved?.(data);
-                  break;
-                case 'roll_result':
-                  // Roll 点：后端已掷骰并裁定成败。**不含骰值** —— 主界面只显示成败（沉浸感）；
-                  // 完整明细随 done 事件的 result.roll 到达，用于幕后控制台。
-                  callbacks.onRollResult?.(data);
-                  break;
-                case 'token':
-                  if (data.token !== undefined) {
-                    callbacks.onToken?.(data.token);
-                  }
-                  break;
-                case 'reasoning':
-                  if (data.token !== undefined) {
-                    callbacks.onReasoning?.(data.token);
-                  }
-                  break;
-                case 'done':
-                  sawTerminal = true;
-                  callbacks.onDone?.(data);
-                  break;
-                case 'error':
-                  // 服务端两种字段都出现过：{message} 与 {error}
-                  sawTerminal = true;
-                  callbacks.onError?.(data.error || data.message || 'Unknown stream error');
-                  break;
-                case 'aborted':
-                  // 用户点了「停止」：交给 onAborted 做中性处理（老调用方只实现了 onError，
-                  // 保持回落，行为与以前一致）。
-                  sawTerminal = true;
-                  if (callbacks.onAborted) callbacks.onAborted();
-                  else callbacks.onError?.('Generation aborted');
-                  break;
-                case 'memory-drop-prompt':
-                  // 第 M 轮：服务端询问是否忽略之前的对话、只保留记忆表格
-                  callbacks.onMemoryDropPrompt?.(data);
-                  break;
-                default:
-                  // Try to auto-detect by data shape
-                  if (data.token !== undefined) {
-                    callbacks.onToken?.(data.token);
-                  } else if (data.id && data.role === 'assistant') {
-                    sawTerminal = true;
-                    callbacks.onDone?.(data);
-                  } else if (data.error) {
-                    sawTerminal = true;
-                    callbacks.onError?.(data.error);
-                  }
-              }
-            } catch (e) {
-              // Non-JSON data, ignore
+          case 'done':
+            sawTerminal = true;
+            sawDone = true;
+            dispatch('onDone', data);
+            if (callbacks.waitsForMedia?.()) armMediaSettle();
+            return;
+          case 'error':
+            sawTerminal = true;
+            dispatch('onError', obj.error || obj.message || String(data || 'Unknown stream error'));
+            return;
+          case 'aborted':
+            sawTerminal = true;
+            if (typeof callbacks.onAborted === 'function') callbacks.onAborted();
+            else callbacks.onError?.('Generation aborted');
+            return;
+          case 'memory-drop-prompt':
+            dispatch('onMemoryDropPrompt', data);
+            return;
+          default: {
+            // 兼容无 event: 的旧帧：仅按明确形状兜底，新增字段不会误判成 token/done。
+            if (obj.token !== undefined) dispatch('onToken', obj.token);
+            else if (obj.id && obj.role === 'assistant') {
+              sawTerminal = true;
+              sawDone = true;
+              dispatch('onDone', data);
+              if (callbacks.waitsForMedia?.()) armMediaSettle();
+            } else if (obj.error) {
+              sawTerminal = true;
+              dispatch('onError', obj.error);
+            } else if (obj.delta !== undefined) {
+              if (obj.reset === true) dispatch('onStoryReset', data);
+              dispatch('onStoryDelta', data);
+            } else if (obj.imagePending !== undefined || obj.formatted || obj.image || obj.images || obj.cg || obj.portrait || obj.portraits) {
+              dispatch('onMediaReady', data);
+              mediaSettled = true;
+              clearTimeout(mediaSettleTimer);
+              if (cancelMediaWait) cancelMediaWait();
             }
           }
         }
-      }
+      });
 
+      try {
+        while (true) {
+          let readRes;
+          if (sawDone && !mediaSettled && mediaWaitPromise) {
+            // done 后若连接未立即 EOF，与等待窗口竞态读取：既能真实收到 media_ready，又能在超时或外部取消时立刻退出。
+            readRes = await Promise.race([
+              reader.read(),
+              mediaWaitPromise.then(() => ({ done: true, value: undefined, timedOut: true })),
+            ]);
+          } else {
+            readRes = await reader.read();
+          }
+          if (!readRes || readRes.done) break;
+          parser.push(decoder.decode(readRes.value, { stream: true }));
+          if (mediaSettled) break;
+        }
+        parser.push(decoder.decode());
+        parser.flush();
+      } finally {
+        clearTimeout(mediaSettleTimer);
+        if (reader) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+        }
+      }
       // 兜底：流已结束，却一个终止事件都没收到。
       // 产生原因：服务端把这条流中止了（用户点「停止」/ 同对话来了新请求把旧流掐掉），
       // 而客户端可能还没读到那个 aborted 事件（连接先断了）。
@@ -765,6 +908,28 @@ const ImageAPI = {
       method: 'POST',
       body: data,
     });
+  },
+};
+
+// ============ Agent 技能（Skill） ============
+
+const SkillsAPI = {
+  /** 已安装技能列表（内置 + 用户），返回 { skills: [...], dirs: {user, bundled} } */
+  list() {
+    return request('/skills');
+  },
+
+  /** 从 GitHub 仓库 / SKILL.md 直链安装（或更新）一个技能 */
+  install(url) {
+    return request('/skills/install', {
+      method: 'POST',
+      body: { url },
+    });
+  },
+
+  /** 卸载用户安装的技能（内置技能不能卸载） */
+  remove(id) {
+    return request('/skills/' + encodeURIComponent(id), { method: 'DELETE' });
   },
 };
 

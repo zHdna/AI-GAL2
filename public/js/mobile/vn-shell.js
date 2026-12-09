@@ -661,7 +661,7 @@
     var av = $('#vnUserAv'), nm = $('#vnUserName'), sub = $('#vnUserSub');
     if (av) {
       if (u.avatar) { av.style.backgroundImage = 'url(' + u.avatar + ')'; av.textContent = ''; }
-      else av.textContent = (u.name || '我').charAt(0);
+      else { av.style.backgroundImage = ''; av.textContent = (u.name || '我').charAt(0); }
     }
     if (nm) nm.textContent = u.name || '我';
     if (sub) {
@@ -711,7 +711,10 @@
           case 'tts': openAppModal('ttsModal'); break;
           case 'providers': openProviderPicker(); break;
           case 'settings': openAppModal('settingsModal'); break;
-          case 'user': openAppModal('gameSettingsModal'); break;
+          case 'user':
+            if (typeof window.openGameSettings === 'function') window.openGameSettings();
+            else openAppModal('gameSettingsModal');
+            break;
           case 'providers': openAppModal('settingsModal'); break;
           case 'presets': openAppModal('apiPresetsModal'); break;
           case 'import':
@@ -1055,6 +1058,7 @@
   }
 
   VN.shell = { toast: toast, vibrate: vibrate, showPage: showPage, openDrawer: openDrawer, switchToDesktop: switchToDesktop };
+  window.addEventListener('aigal:user-changed', updateUserCard);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

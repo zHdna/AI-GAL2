@@ -27,6 +27,9 @@ public/uploads/
 # Character profile art / NPC portraits
 profile/
 
+# 用户安装的 Agent 技能（DATA_ROOT/skills）。内置技能在 server/skills，**必须入库**，别混为一谈
+/skills/
+
 # 桌面版/本地运行时写出的机器相关配置（端口等），不应入库
 # （server/desktop-config.js 会在 DATA_ROOT 下读写它；从源码直接跑时会落在仓库根）
 desktop-config.json

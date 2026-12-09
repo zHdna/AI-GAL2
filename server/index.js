@@ -253,6 +253,7 @@ app.use('/api/characters', require('./routes/characters')(db));
 app.use('/api/conversations', require('./routes/conversations')(db));
 app.use('/api/messages', require('./routes/messages')(db));
 app.use('/api/images', require('./routes/images')(db));
+app.use('/api/skills', require('./routes/skills')(db));
 app.use('/api/themes', require('./routes/themes')(db));
 app.use('/api/memory-agent', require('./routes/memoryAgent')(db));
 app.use('/api/chat', require('./routes/chat')(db));
